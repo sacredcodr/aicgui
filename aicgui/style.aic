@@ -40,6 +40,20 @@ export Style DefaultLightStyle()
     return Style{ .bgCanvas = types::Rgb(242, 244, 248), .bgPanel = types::Rgb(255, 255, 255), .bgControl = types::Rgb(236, 239, 244), .bgControlHover = types::Rgb(226, 230, 238), .bgControlActive = types::Rgb(214, 220, 230), .borderHairline = types::Rgba(15, 23, 42, 24), .accent = types::Rgb(37, 99, 235), .accentHover = types::Rgb(59, 130, 246), .textPrimary = types::Rgb(18, 22, 30), .textMuted = types::Rgb(100, 110, 126), .textOnAccent = types::Rgb(255, 255, 255), .trackOff = types::Rgb(203, 210, 222), .knob = types::Rgb(255, 255, 255), .panelPadding = 16.0, .rowHeight = 32.0, .rowGap = 6.0, .colGap = 14.0, .panelRadius = 8.0, .controlRadius = 5.0, .fontSize = 15.0, .indentWidth = 16.0 };
 }
 
+/// Scales layout metrics in `st` by `dpiScale` (e.g. 1.25 for 125% Windows display).
+export void ApplyDpiScale(Style& st, f32 dpiScale)
+{
+    f32 s = types::ClampF32(dpiScale, 1.0, 3.0);
+    st.panelPadding = 16.0 * s;
+    st.rowHeight = 32.0 * s;
+    st.rowGap = 6.0 * s;
+    st.colGap = 14.0 * s;
+    st.panelRadius = 8.0 * s;
+    st.controlRadius = 5.0 * s;
+    st.fontSize = 15.0 * s;
+    st.indentWidth = 16.0 * s;
+}
+
 test "DefaultDarkStyle and DefaultLightStyle metrics"
 {
     Style dark = DefaultDarkStyle();

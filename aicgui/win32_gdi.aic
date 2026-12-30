@@ -29,6 +29,10 @@ extern "user32.dll" i32 ValidateRect(u8* hwnd, u8* rect);
 
 extern "user32.dll" i32 TrackMouseEvent(u8* lpEventTrack);
 
+extern "user32.dll" i32 SetProcessDpiAwarenessContext(i64 value);
+
+extern "user32.dll" u32 GetDpiForWindow(u8* hwnd);
+
 extern "gdi32.dll" u8* CreateFontW(i32 h, i32 w, i32 esc, i32 orient, i32 weight, u32 italic, u32 under, u32 strike, u32 charset, u32 outPrec, u32 clipPrec, u32 qual, u32 pitch, u16* face);
 
 extern "gdi32.dll" i32 SetBkMode(u8* hdc, i32 mode);
@@ -48,6 +52,10 @@ const u32 kCpUtf8 = 65001;
 const u32 kEtoClipped = 4;
 
 const u32 kWmEraseBkgnd = 0x0014;
+
+const u32 kWmGetMinMaxInfo = 0x0024;
+
+const u32 kWmDpiChanged = 0x02E0;
 
 const u32 kWmCancelMode = 0x001F;
 
@@ -83,6 +91,21 @@ struct WinRect
     i32 top;
     i32 right;
     i32 bottom;
+};
+
+/// Win64 MINMAXINFO (40 bytes: 5 x POINT).
+struct MinMaxInfo
+{
+    i32 resX;
+    i32 resY;
+    i32 maxSizeX;
+    i32 maxSizeY;
+    i32 maxPosX;
+    i32 maxPosY;
+    i32 minTrackX;
+    i32 minTrackY;
+    i32 maxTrackX;
+    i32 maxTrackY;
 };
 
 /// Win64 TRACKMOUSEEVENT (24 bytes).
@@ -360,6 +383,21 @@ i64 HandleMiscMsg(u32 msg, u64 wp) needs(Ffi)
 i64 AppWndProc(u8* hwnd, u32 msg, u64 wp, i64 lp) needs(Ffi)
 {
     if (msg == kWmEraseBkgnd) return 1;
+    if (msg == kWmGetMinMaxInfo && lp != 0)
+    {
+        unsafe
+        {
+            MinMaxInfo* mmi = (MinMaxInfo*)lp;
+            mmi[0].minTrackX = 480;
+            mmi[0].minTrackY = 360;
+        }
+        return 0;
+    }
+    if (msg == kWmDpiChanged)
+    {
+        atomic::Store(&g_dirty, 1);
+        return 0;
+    }
     if (msg == user32::kWmMouseMove || msg == user32::kWmLButtonDown || msg == user32::kWmLButtonUp || msg == user32::kWmRButtonDown || msg == user32::kWmRButtonUp)
     {
         return HandleMouseMsg(hwnd, msg, lp);
@@ -408,25 +446,42 @@ u8* MakeUiFont(i32 heightPx, i32 weight) needs(Ffi)
     return CreateFontW(-heightPx, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, gdi32::kClearTypeQuality, 0, (u16*)face);
 }
 
-/// Creates an offscreen 32-bit BGRA DIB surface and ClearType fonts.
-export Surface CreateSurface(i32 width, i32 height) needs(Ffi)
+/// Returns monitor DPI scale factor for `hwnd` (1.0 at 96 DPI, 1.5 at 144 DPI, etc.).
+export f32 GetDpiScale(u8* hwnd) needs(Ffi)
+{
+    if (hwnd == (u8*)0) return 1.0;
+    u32 dpi = GetDpiForWindow(hwnd);
+    if (dpi < 96) return 1.0;
+    return types::ClampF32((f32)dpi / 96.0, 1.0, 3.0);
+}
+
+/// Creates an offscreen 32-bit BGRA DIB surface with DPI-scaled ClearType fonts.
+export Surface CreateSurfaceDpi(i32 width, i32 height, f32 dpiScale) needs(Ffi)
 {
     i32 w = types::ClampI32(width, 1, 8192);
     i32 h = types::ClampI32(height, 1, 8192);
+    f32 sc = types::ClampF32(dpiScale, 1.0, 3.0);
+    i32 fontPx = (i32)((15.0 * sc) + 0.5);
     u8* dc = gdi32::CreateMemDC((u8*)0);
     u8* bits = (u8*)0;
     u8* bmp = gdi32::CreateRgbaSurface(dc, w, h, &bits);
     u8* prev = gdi32::Select(dc, bmp);
-    u8* fReg = MakeUiFont(15, gdi32::kFwNormal);
-    u8* fBold = MakeUiFont(15, gdi32::kFwBold);
+    u8* fReg = MakeUiFont(fontPx, gdi32::kFwNormal);
+    u8* fBold = MakeUiFont(fontPx, gdi32::kFwBold);
     i32 _bm = SetBkMode(dc, gdi32::kTransparent);
     u8* prevF = gdi32::Select(dc, fReg);
     u16[4] sample;
     bool _sw = ToWideZ("Ay", &sample);
-    WinSize sz = { .cx = 0, .cy = 18 };
+    WinSize sz = { .cx = 0, .cy = fontPx + 3 };
     i32 _ex = GetTextExtentPoint32W(dc, (u16*)sample, 2, (u8*)&sz);
     u8* _rf = gdi32::Select(dc, prevF);
     return Surface{ .memDc = dc, .hbmp = bmp, .prevBmp = prev, .pixels = bits, .width = w, .height = h, .fontRegular = fReg, .fontBold = fBold, .fontLineH = (f32)sz.cy };
+}
+
+/// Creates an offscreen 32-bit BGRA DIB surface at 96 DPI (1.0x).
+export Surface CreateSurface(i32 width, i32 height) needs(Ffi)
+{
+    return CreateSurfaceDpi(width, height, 1.0);
 }
 
 export void ResizeSurface(Surface& s, i32 width, i32 height) needs(Ffi)
@@ -972,9 +1027,10 @@ void ResetGlobals()
     g_paintCb = (u8*)0;
 }
 
-/// Creates a Win32 overlapped window with Win11 dark title bar & rounded corners.
+/// Creates a DPI-aware Win32 overlapped window with Win11 dark title bar & rounded corners.
 export u8* CreateAppWindow(str title, i32 width, i32 height) needs(Ffi)
 {
+    i32 _dpi = SetProcessDpiAwarenessContext(-4);
     ResetGlobals();
     u16[64] clsName;
     u16[128] titleW;
