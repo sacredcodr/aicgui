@@ -182,6 +182,8 @@ export u64 HashId(u64 seed, str label)
 
 test "Rect hit test, inset, intersect, packed Color, and HashId"
 {
+    Vec2 v = MakeVec2(3.0, 4.0);
+    expect (v.x == 3.0 && v.y == 4.0);
     RectF r = MakeRect(10.0, 20.0, 100.0, 40.0);
     expect (RectContainsXY(r, 10.0, 20.0));
     expect (RectContainsXY(r, 109.0, 59.0));
@@ -191,9 +193,9 @@ test "Rect hit test, inset, intersect, packed Color, and HashId"
     RectF clip = r.Intersect(MakeRect(50.0, 30.0, 100.0, 100.0));
     expect (clip.x == 50.0 && clip.y == 30.0 && clip.w == 60.0 && clip.h == 30.0);
     u32 c = Rgba(0x12, 0x34, 0x56, 0xFF);
-    expect (c == 0xFF123456);
-    expect (ToColorRef(c) == 0x00563412);
-    expect (ColorA(WithAlpha(c, 128)) == 128);
+    expect (c == 0xFF123456 && ColorR(c) == 0x12 && ColorG(c) == 0x34 && ColorB(c) == 0x56);
+    expect (ToColorRef(c) == 0x00563412 && ColorA(WithAlpha(c, 128)) == 128);
+    expect (ClampF32(15.0, 0.0, 10.0) == 10.0 && ClampI32(-5, 0, 10) == 0);
     u64 idA = HashId(0, "Apply#1");
     u64 idB = HashId(0, "Apply#2");
     expect (idA != 0 && idB != 0 && idA != idB);

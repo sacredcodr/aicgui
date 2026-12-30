@@ -180,6 +180,7 @@ export void GuiContext::Free(&self) needs(Ffi)
     self.draw = (DrawList*)0;
 }
 
+@overflow(wrap)
 export void GuiContext::BeginFrame(&self, InputState inp) needs(Ffi)
 {
     self.input = inp;
@@ -203,7 +204,10 @@ export void GuiContext::SetTooltip(&self, str text)
     }
     for (i in 0..<n)
     {
-        self.tooltipBuf[i] = text[i];
+        if (i < text.len)
+        {
+            self.tooltipBuf[i] = text[i];
+        }
     }
     self.tooltipLen = n;
 }
@@ -282,17 +286,20 @@ export bool GuiContext::IsHovered(&self, RectF r)
     return types::RectContainsXY(r, self.input.mouseX, self.input.mouseY);
 }
 
-/// Starts a clipped surface panel and initializes the flow layout cursor.
-export bool GuiContext::BeginPanel(&self, str title, RectF bounds) needs(Ffi)
+/// Starts a clipped surface panel with optional border and initializes flow layout.
+export bool GuiContext::BeginPanelEx(&self, str title, RectF bounds, bool drawBorder) needs(Ffi)
 {
     draw::AddFillRoundedRect(self.draw, bounds, self.style.panelRadius, self.style.bgPanel);
-    draw::AddStrokeRoundedRect(self.draw, bounds, self.style.panelRadius, self.style.borderHairline, 1.0);
+    if (drawBorder)
+    {
+        draw::AddStrokeRoundedRect(self.draw, bounds, self.style.panelRadius, self.style.borderHairline, 1.0);
+    }
     f32 pad = self.style.panelPadding;
     f32 topY = bounds.y + pad;
-    if (title.len > 0)
+    if (types::DisplayLabelLen(title) > 0)
     {
         RectF headerRect = types::MakeRect(bounds.x + pad, topY, bounds.w - (pad * 2.0), 24.0);
-        draw::AddText(self.draw, headerRect, title, self.style.textPrimary, draw::kAlignLeft, true);
+        draw::AddLabelText(self.draw, headerRect, title, self.style.textPrimary, draw::kAlignLeft, true);
         f32 sepY = topY + 28.0;
         draw::AddLine(self.draw, bounds.x + pad, sepY, bounds.Right() - pad, sepY, self.style.borderHairline, 1.0);
         topY = sepY + 10.0;
@@ -307,6 +314,12 @@ export bool GuiContext::BeginPanel(&self, str title, RectF bounds) needs(Ffi)
     self.layout.contentWidth = bounds.w - (pad * 2.0);
     self.layout.flags = kLayoutInPanel;
     return true;
+}
+
+/// Starts a clipped surface panel and initializes the flow layout cursor.
+export bool GuiContext::BeginPanel(&self, str title, RectF bounds) needs(Ffi)
+{
+    return self.BeginPanelEx(title, bounds, true);
 }
 
 /// Starts a clipped scrollable panel with mouse-wheel scrolling and overlay scrollbar.
@@ -341,7 +354,7 @@ export f32 GuiContext::PanelContentHeight(&self)
     return types::MaxF32(0.0, (self.layout.colMaxY + self.layout.scrollOffset) - self.layout.contentStartY);
 }
 
-/// Starts a floating window with zgui-style window flags (`kWinNoBorder`, `kWinNoTitlebar`, `kWinNoMove`, `kWinFrosted`).
+/// Starts a floating window with zgui-style window flags (no border, no titlebar, no move, frosted).
 export bool GuiContext::BeginWindowEx(&self, str title, f32& posX, f32& posY, f32 w, f32 h, u32 winFlags) needs(Ffi)
 {
     u64 dragId = self.NextId(title);
@@ -372,7 +385,8 @@ export bool GuiContext::BeginWindowEx(&self, str title, f32& posX, f32& posY, f3
     {
         shownTitle = "";
     }
-    return self.BeginPanel(shownTitle, bounds);
+    bool drawBorder = (winFlags & kWinNoBorder) == 0;
+    return self.BeginPanelEx(shownTitle, bounds, drawBorder);
 }
 
 /// Starts a floating draggable window with optional frosted-glass blur.
@@ -457,6 +471,7 @@ export RectF GuiContext::NextItemRect(&self, f32 width, f32 height)
     return types::MakeRect(x, y, w, h);
 }
 
+@overflow(wrap)
 export f32 GuiContext::CurrentColumnWidth(&self)
 {
     f32 avail = self.layout.contentWidth - self.layout.indent;
@@ -499,6 +514,7 @@ export void GuiContext::BeginColumns(&self, i32 count)
     self.layout.cursorX = self.layout.panelRect.x + self.style.panelPadding;
 }
 
+@overflow(wrap)
 export void GuiContext::NextColumn(&self)
 {
     if (self.layout.colCount <= 1) return;

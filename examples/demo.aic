@@ -318,6 +318,7 @@ void DrawAccentPicker(GuiContext& c, DemoState& st) needs(Ffi)
     c.EndColumns();
 }
 
+@overflow(wrap)
 void DrawDisplayPage(GuiContext& c, DemoState& st) needs(Ffi)
 {
     widgets::SectionHeader(&c, "Output");
@@ -357,6 +358,7 @@ void DrawDisplayPage(GuiContext& c, DemoState& st) needs(Ffi)
     DrawAccentPicker(&c, &st);
 }
 
+@overflow(wrap)
 void DrawInputScrollPage(GuiContext& c, DemoState& st) needs(Ffi)
 {
     widgets::SectionHeader(&c, "Text Input & Hotkeys");

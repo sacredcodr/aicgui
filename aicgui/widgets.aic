@@ -5,6 +5,7 @@ import aicgui::draw;
 import aicgui::ctx;
 
 /// Formats a signed 32-bit integer into `out` and returns bytes written.
+@overflow(wrap)
 export u64 FormatI32(i32 val, u8[]& out)
 {
     if (out.len < 16) return 0;
@@ -38,6 +39,7 @@ export u64 FormatI32(i32 val, u8[]& out)
 }
 
 /// Formats `val` with one decimal place (e.g. "72.5") into `out`.
+@overflow(wrap)
 export u64 FormatF32Tenths(f32 val, u8[]& out)
 {
     if (out.len < 20) return 0;
@@ -486,6 +488,7 @@ export bool SliderF32(GuiContext& c, str label, f32& value, f32 minVal, f32 maxV
 }
 
 /// Inline filled-bar integer slider with crisp integer readout.
+@overflow(wrap)
 export bool SliderI32(GuiContext& c, str label, i32& value, i32 minVal, i32 maxVal) needs(Ffi)
 {
     u64 id = c.NextId(label);
@@ -654,6 +657,7 @@ u64 WriteTag3(u8 a, u8 b, u8 c, u8[]& out)
     return 3;
 }
 
+@overflow(wrap)
 u64 FormatVkName(i32 vk, u8[]& out)
 {
     if (out.len < 8) return 0;
@@ -677,6 +681,20 @@ u64 FormatVkName(i32 vk, u8[]& out)
             out[i + 1] = nb[i];
         }
         return n + 1;
+    }
+    if (vk == 0x02) return WriteTag3(82, 77, 66, out);
+    if (vk == 0x04) return WriteTag3(77, 77, 66, out);
+    if (vk == 0x05)
+    {
+        out[0] = 77;
+        out[1] = 52;
+        return 2;
+    }
+    if (vk == 0x06)
+    {
+        out[0] = 77;
+        out[1] = 53;
+        return 2;
     }
     if (vk == 0x2D) return WriteTag3(73, 78, 83, out);
     if (vk == 0x10) return WriteTag3(83, 72, 70, out);
@@ -723,7 +741,7 @@ export bool KeyBind(GuiContext& c, str label, i32& vkCode) needs(Ffi)
         c.focusId = id;
     }
     bool armed = c.focusId == id;
-    if (armed && c.input.lastVkPressed != 0)
+    if (armed && !clicked && c.input.lastVkPressed != 0)
     {
         if (c.input.lastVkPressed == 0x1B)
         {
@@ -847,4 +865,60 @@ test "SliderF32 drags value and InputText edits buffer"
     c.EndPanel();
     c.EndFrame();
     expect (edited && nameLen == 2 && nameBuf[0] == 65 && nameBuf[1] == 66);
+}
+
+test "KeyBind arms on click, binds F1, clears on Escape, and extended widgets emit cleanly"
+{
+    GuiContext c = ctx::NewContext();
+    defer c.Free();
+    i32 vk = 0x2D;
+    bool open = true;
+    bool tbtn = false;
+    f32[4] samples;
+    samples[0] = 1.0;
+    samples[1] = 2.0;
+    samples[2] = 3.0;
+    samples[3] = 2.5;
+    InputState inp = ctx::EmptyInput(600.0, 400.0);
+    inp.mouseX = 100.0;
+    inp.mouseY = 75.0;
+    inp.buttons = ctx::kBtnLeftDown | ctx::kBtnLeftPressed | ctx::kBtnLeftReleased;
+    c.BeginFrame(inp);
+    bool _p0 = c.BeginPanel("Ext", types::MakeRect(10.0, 10.0, 320.0, 340.0));
+    bool _kb0 = KeyBind(&c, "Menu Key", &vk);
+    c.EndPanel();
+    c.EndFrame();
+    expect (c.focusId != 0 && vk == 0x2D);
+    inp.buttons = 0;
+    inp.lastVkPressed = 0x70;
+    c.BeginFrame(inp);
+    bool _p1 = c.BeginPanel("Ext", types::MakeRect(10.0, 10.0, 320.0, 340.0));
+    bool bound = KeyBind(&c, "Menu Key", &vk);
+    c.EndPanel();
+    c.EndFrame();
+    expect (bound && vk == 0x70 && c.focusId == 0);
+    inp.buttons = ctx::kBtnLeftDown | ctx::kBtnLeftPressed | ctx::kBtnLeftReleased;
+    inp.lastVkPressed = 0;
+    c.BeginFrame(inp);
+    bool _p2 = c.BeginPanel("Ext", types::MakeRect(10.0, 10.0, 320.0, 340.0));
+    bool _kb2 = KeyBind(&c, "Menu Key", &vk);
+    c.EndPanel();
+    c.EndFrame();
+    inp.buttons = 0;
+    inp.lastVkPressed = 0x1B;
+    c.BeginFrame(inp);
+    bool _p = c.BeginPanel("Ext", types::MakeRect(10.0, 10.0, 320.0, 340.0));
+    bool cleared = KeyBind(&c, "Menu Key", &vk);
+    bool _tb = ToggleButton(&c, "Arm#1", &tbtn, 90.0);
+    bool _ct = ClickableText(&c, "Reset Defaults");
+    bool _ch = CollapsingHeader(&c, "Extra", &open);
+    i32 _cs = CycleSelector(&c, "Mode", "Fast");
+    bool _cr = ColorRow(&c, "Accent", types::Rgb(79, 140, 255), true);
+    TableHeader2(&c, "Metric", "Value");
+    TableRow2(&c, "FPS", "240");
+    PlotBars(&c, "Frame", samples, 4.0, 36.0);
+    Dummy(&c, 10.0, 8.0);
+    c.EndPanel();
+    c.EndFrame();
+    expect (cleared && vk == 0 && draw::CmdCount(c.draw) > 20);
 }

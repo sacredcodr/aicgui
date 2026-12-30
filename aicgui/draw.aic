@@ -120,6 +120,7 @@ export u8* TextDataPtr(DrawList* dl)
     }
 }
 
+@overflow(wrap)
 bool ReserveCmds(DrawList* dl, u64 extra) needs(Ffi)
 {
     if (dl == (DrawList*)0) return false;
@@ -144,6 +145,7 @@ bool ReserveCmds(DrawList* dl, u64 extra) needs(Ffi)
     }
 }
 
+@overflow(wrap)
 bool PushCmd(DrawList* dl, DrawCmd c) needs(Ffi)
 {
     if (!ReserveCmds(dl, 1)) return false;
@@ -155,6 +157,7 @@ bool PushCmd(DrawList* dl, DrawCmd c) needs(Ffi)
     return true;
 }
 
+@overflow(wrap)
 bool InternText(DrawList* dl, str text, u32& outOffset) needs(Ffi)
 {
     if (dl == (DrawList*)0) return false;
@@ -285,9 +288,15 @@ export struct RenderHooks
     u8* drawText;
 };
 
+bool IsFillKind(u8 kind)
+{
+    if (kind == kDrawFillRect || kind == kDrawFillRoundedRect) return true;
+    return kind == kDrawBlurRect || kind == kDrawGradientRect;
+}
+
 bool DispatchOneHook(DrawCmd c, u8* textBase, RenderHooks hooks) needs(Ffi)
 {
-    if ((c.kind == kDrawFillRect || c.kind == kDrawFillRoundedRect || c.kind == kDrawBlurRect || c.kind == kDrawGradientRect) && hooks.drawFillRect != (u8*)0)
+    if (IsFillKind(c.kind) && hooks.drawFillRect != (u8*)0)
     {
         unsafe
         {
@@ -296,7 +305,8 @@ bool DispatchOneHook(DrawCmd c, u8* textBase, RenderHooks hooks) needs(Ffi)
         }
         return true;
     }
-    if ((c.kind == kDrawStrokeRect || c.kind == kDrawStrokeRoundedRect) && hooks.drawStrokeRect != (u8*)0)
+    bool isStroke = c.kind == kDrawStrokeRect || c.kind == kDrawStrokeRoundedRect;
+    if (isStroke && hooks.drawStrokeRect != (u8*)0)
     {
         unsafe
         {
@@ -327,6 +337,7 @@ bool DispatchOneHook(DrawCmd c, u8* textBase, RenderHooks hooks) needs(Ffi)
 }
 
 /// Dispatches all commands in `dl` through caller-supplied universal RenderHooks callbacks.
+@overflow(wrap)
 export u64 DispatchHooks(DrawList* dl, RenderHooks hooks) needs(Ffi)
 {
     if (dl == (DrawList*)0) return 0;
@@ -343,16 +354,28 @@ export u64 DispatchHooks(DrawList* dl, RenderHooks hooks) needs(Ffi)
     return dispatched;
 }
 
-test "DrawList emits commands, interns text, and reuses buffers on Clear"
+test "DrawList emits commands, interns text, strips # labels, and reuses buffers"
 {
     DrawList* dl = AllocDrawList();
     expect (dl != (DrawList*)0);
     defer FreeDrawList(dl);
-    AddFillRoundedRect(dl, types::MakeRect(0.0, 0.0, 200.0, 100.0), 8.0, types::Rgb(20, 22, 26));
-    AddText(dl, types::MakeRect(12.0, 10.0, 180.0, 24.0), "Hello aicgui", types::Rgb(255, 255, 255), kAlignLeft, true);
-    expect (CmdCount(dl) == 2);
-    DrawCmd txt = GetCmd(dl, 1);
-    expect (txt.kind == kDrawText && txt.textOffset == 0 && txt.textLen == 12 && txt.flags == 1);
+    RectF r = types::MakeRect(0.0, 0.0, 200.0, 100.0);
+    AddFillRect(dl, r, types::Rgb(14, 15, 18));
+    AddStrokeRect(dl, r, types::Rgb(40, 44, 52), 1.0);
+    AddFillRoundedRect(dl, r, 8.0, types::Rgb(20, 22, 26));
+    AddStrokeRoundedRect(dl, r, 8.0, types::Rgb(60, 64, 72), 1.0);
+    AddLine(dl, 0.0, 10.0, 100.0, 10.0, types::Rgb(90, 90, 90), 1.0);
+    AddFillCircle(dl, 50.0, 50.0, 6.0, types::Rgb(79, 140, 255));
+    AddBlurRect(dl, r, 8.0, 4.0, types::Rgba(20, 22, 26, 200));
+    AddGradientRect(dl, r, 6.0, types::Rgb(79, 140, 255), types::Rgb(40, 90, 200));
+    PushClipRect(dl, r);
+    AddLabelText(dl, types::MakeRect(12.0, 10.0, 180.0, 24.0), "Hello#hidden", types::Rgb(255, 255, 255), kAlignLeft, true);
+    PopClipRect(dl);
+    expect (CmdCount(dl) == 11);
+    DrawCmd txt = GetCmd(dl, 9);
+    expect (txt.kind == kDrawText && txt.textLen == 5 && txt.flags == 1);
+    RenderHooks emptyHooks = { .drawFillRect = (u8*)0, .drawStrokeRect = (u8*)0, .drawLine = (u8*)0, .drawText = (u8*)0 };
+    expect (DispatchHooks(dl, emptyHooks) == 0);
     Clear(dl);
     expect (CmdCount(dl) == 0);
 }

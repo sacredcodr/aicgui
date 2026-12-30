@@ -52,6 +52,10 @@ const u32 kWmCaptureChanged = 0x0215;
 
 const u32 kWmMouseLeave = 0x02A3;
 
+const u32 kWmMButtonDown = 0x0207;
+
+const u32 kWmXButtonDown = 0x020B;
+
 const u32 kTmeLeave = 2;
 
 const u64 kVkBack = 0x08;
@@ -267,6 +271,7 @@ i64 HandleMouseMsg(u8* hwnd, u32 msg, i64 lp) needs(Ffi)
     {
         atomic::Store(&g_rbtnDown, 1);
         atomic::Store(&g_rbtnPressed, 1);
+        atomic::Store(&g_lastVkPressed, 0x02);
         return 0;
     }
     if (msg == user32::kWmRButtonUp)
@@ -277,8 +282,25 @@ i64 HandleMouseMsg(u8* hwnd, u32 msg, i64 lp) needs(Ffi)
     return 0;
 }
 
-i64 HandleMiscMsg(u32 msg, u64 wp) needs(Ffi)
+i64 HandleExtraMouseMsg(u32 msg, u64 wp)
 {
+    if (msg == kWmMButtonDown)
+    {
+        atomic::Store(&g_lastVkPressed, 0x04);
+        atomic::Store(&g_dirty, 1);
+        return 0;
+    }
+    if (msg == kWmXButtonDown)
+    {
+        i64 vk = 0x05;
+        if (UnpackHighI16((i64)wp) == 2)
+        {
+            vk = 0x06;
+        }
+        atomic::Store(&g_lastVkPressed, vk);
+        atomic::Store(&g_dirty, 1);
+        return 0;
+    }
     if (msg == kWmMouseLeave)
     {
         atomic::Store(&g_trackingLeave, 0);
@@ -287,6 +309,12 @@ i64 HandleMiscMsg(u32 msg, u64 wp) needs(Ffi)
         atomic::Store(&g_dirty, 1);
         return 0;
     }
+    return -1;
+}
+
+i64 HandleMiscMsg(u32 msg, u64 wp) needs(Ffi)
+{
+    if (HandleExtraMouseMsg(msg, wp) == 0) return 0;
     if (msg == user32::kWmMouseWheel)
     {
         i64 delta = UnpackHighI16((i64)wp);
@@ -552,6 +580,7 @@ void DrawFillCornerBox(Surface& s, i32 x0, i32 x1, i32 y0, i32 y1, f32 cx, f32 c
     }
 }
 
+@overflow(wrap)
 void DrawFillRoundedRectPx(Surface& s, RectF r, f32 radius, RectF clip, u32 color)
 {
     RectF c = r.Intersect(clip);
@@ -613,6 +642,7 @@ void DrawStrokeCornerBox(Surface& s, i32 x0, i32 x1, i32 y0, i32 y1, f32 cx, f32
     }
 }
 
+@overflow(wrap)
 void DrawStrokeEdges(Surface& s, RectF r, RectF c, i32 radI, i32 tI, u32 color)
 {
     i32 rx0 = (i32)r.x;
@@ -650,6 +680,7 @@ void DrawStrokeEdges(Surface& s, RectF r, RectF c, i32 radI, i32 tI, u32 color)
     }
 }
 
+@overflow(wrap)
 void DrawStrokeRoundedRectPx(Surface& s, RectF r, f32 radius, f32 thick, RectF clip, u32 color)
 {
     RectF c = r.Intersect(clip);
@@ -793,6 +824,7 @@ void ExecuteCmd(Surface& s, DrawList* dl, DrawCmd cmd, RectF clip) needs(Ffi)
 }
 
 /// Renders an entire backend-agnostic DrawList onto the 32-bit BGRA DIB surface.
+@overflow(wrap)
 export void RenderDrawList(Surface& s, DrawList* dl) needs(Ffi)
 {
     if (dl == (DrawList*)0 || s.pixels == (u8*)0) return;
@@ -803,22 +835,16 @@ export void RenderDrawList(Surface& s, DrawList* dl) needs(Ffi)
     for (i in 0..<count)
     {
         DrawCmd cmd = draw::GetCmd(dl, i);
-        if (cmd.kind == draw::kDrawClipPush)
+        if (cmd.kind == draw::kDrawClipPush && depth < 15)
         {
-            if (depth < 15)
-            {
-                RectF nextC = clipStack[(u64)depth].Intersect(types::MakeRect(cmd.x, cmd.y, cmd.w, cmd.h));
-                depth = depth + 1;
-                clipStack[(u64)depth] = nextC;
-            }
+            RectF nextC = clipStack[(u64)depth].Intersect(types::MakeRect(cmd.x, cmd.y, cmd.w, cmd.h));
+            depth = depth + 1;
+            clipStack[(u64)depth] = nextC;
         }
         else
-        if (cmd.kind == draw::kDrawClipPop)
+        if (cmd.kind == draw::kDrawClipPop && depth > 0)
         {
-            if (depth > 0)
-            {
-                depth = depth - 1;
-            }
+            depth = depth - 1;
         }
         else
         {
@@ -925,6 +951,7 @@ u32 ConsumeMouseButtons()
 }
 
 /// Updates viewport width/height without consuming queued edge input events.
+@overflow(wrap)
 export void UpdateViewportSize(u8* hwnd, InputState& state) needs(Ffi)
 {
     WinRect cr = { .left = 0, .top = 0, .right = 0, .bottom = 0 };
