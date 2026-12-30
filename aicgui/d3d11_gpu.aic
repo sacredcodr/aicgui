@@ -20,6 +20,8 @@ const u32 kMaxSdfInstances = 4096;
 
 const u32 kMaxGlyphInstances = 8192;
 
+const u32 kMaxDrawBatches = 1024;
+
 const u32 kMiscBufferStructured = 0x40;
 
 const u32 kSrvDimensionBuffer = 1;
@@ -127,6 +129,12 @@ struct D3D11StateBackup
     u8* vs;
     u8* ps;
     u8* gs;
+    u8* vsCb0;
+    u8* psCb0;
+    u8* vsSrv0;
+    u8* psSrv0;
+    u8* psSrv1;
+    u8* psSamp0;
     u32 topology;
     u32 sampleMask;
     u32 numViewports;
@@ -225,8 +233,10 @@ export struct D3D11Renderer
     u8* constBuf;
     u8* blendState;
     u8* linearSampler;
+    DrawBatch* batchBuf;
     u32 maxInstances;
     u32 maxGlyphs;
+    u32 maxBatches;
     f32 lineHeight;
     f32[96] glyphAdv;
 };
@@ -494,8 +504,10 @@ export bool InitRenderer(u8* dev, u8* ctx, D3D11Renderer& out) needs(Ffi)
     out.ctx = ctx;
     out.maxInstances = kMaxSdfInstances;
     out.maxGlyphs = kMaxGlyphInstances;
+    out.maxBatches = kMaxDrawBatches;
     if (dev == (u8*)0 || ctx == (u8*)0) return false;
-    if (!CompileAllShaders(dev, &out) || !CreateGpuBuffers(dev, &out) || !BakeGlyphAtlas(dev, &out))
+    out.batchBuf = (DrawBatch*)mem::AllocZeroed((u64)kMaxDrawBatches * sizeof(DrawBatch));
+    if (out.batchBuf == (DrawBatch*)0 || !CompileAllShaders(dev, &out) || !CreateGpuBuffers(dev, &out) || !BakeGlyphAtlas(dev, &out))
     {
         FreeRenderer(&out);
         return false;
@@ -505,6 +517,10 @@ export bool InitRenderer(u8* dev, u8* ctx, D3D11Renderer& out) needs(Ffi)
 
 export void FreeRenderer(D3D11Renderer& r) needs(Ffi)
 {
+    if (r.batchBuf != (DrawBatch*)0)
+    {
+        mem::Free((u8*)r.batchBuf);
+    }
     u32 _a = d3d11::ComRelease(r.linearSampler);
     u32 _b = d3d11::ComRelease(r.blendState);
     u32 _c = d3d11::ComRelease(r.constBuf);
@@ -721,6 +737,52 @@ void UploadBatches(D3D11Renderer& r, DrawList* dl, f32 viewportW, f32 viewportH,
     outTotal = sdfCount + glyphCount;
 }
 
+void SaveShaderResources(u8* ctx, D3D11StateBackup& st) needs(Ffi)
+{
+    unsafe
+    {
+        u8*** vpp = (u8***)ctx;
+        u8** vtbl = vpp[0];
+        auto getVsCb = (fn(u8*, u32, u32, u8**) -> void)vtbl[72];
+        getVsCb(ctx, 0, 1, (u8**)&st.vsCb0);
+        auto getPsCb = (fn(u8*, u32, u32, u8**) -> void)vtbl[77];
+        getPsCb(ctx, 0, 1, (u8**)&st.psCb0);
+        auto getVsSrv = (fn(u8*, u32, u32, u8**) -> void)vtbl[84];
+        getVsSrv(ctx, 0, 1, (u8**)&st.vsSrv0);
+        auto getPsSrv = (fn(u8*, u32, u32, u8**) -> void)vtbl[73];
+        getPsSrv(ctx, 0, 1, (u8**)&st.psSrv0);
+        getPsSrv(ctx, 1, 1, (u8**)&st.psSrv1);
+        auto getPsSamp = (fn(u8*, u32, u32, u8**) -> void)vtbl[75];
+        getPsSamp(ctx, 0, 1, (u8**)&st.psSamp0);
+    }
+}
+
+void RestoreShaderResources(u8* ctx, D3D11StateBackup& st) needs(Ffi)
+{
+    unsafe
+    {
+        u8*** vpp = (u8***)ctx;
+        u8** vtbl = vpp[0];
+        auto setVsCb = (fn(u8*, u32, u32, u8**) -> void)vtbl[7];
+        setVsCb(ctx, 0, 1, (u8**)&st.vsCb0);
+        auto setPsCb = (fn(u8*, u32, u32, u8**) -> void)vtbl[16];
+        setPsCb(ctx, 0, 1, (u8**)&st.psCb0);
+        auto setVsSrv = (fn(u8*, u32, u32, u8**) -> void)vtbl[25];
+        setVsSrv(ctx, 0, 1, (u8**)&st.vsSrv0);
+        auto setPsSrv = (fn(u8*, u32, u32, u8**) -> void)vtbl[8];
+        setPsSrv(ctx, 0, 1, (u8**)&st.psSrv0);
+        setPsSrv(ctx, 1, 1, (u8**)&st.psSrv1);
+        auto setPsSamp = (fn(u8*, u32, u32, u8**) -> void)vtbl[10];
+        setPsSamp(ctx, 0, 1, (u8**)&st.psSamp0);
+    }
+    u32 _h = d3d11::ComRelease(st.vsCb0);
+    u32 _i = d3d11::ComRelease(st.psCb0);
+    u32 _j = d3d11::ComRelease(st.vsSrv0);
+    u32 _k = d3d11::ComRelease(st.psSrv0);
+    u32 _l = d3d11::ComRelease(st.psSrv1);
+    u32 _m = d3d11::ComRelease(st.psSamp0);
+}
+
 void SaveD3D11State(u8* ctx, D3D11StateBackup& st) needs(Ffi)
 {
     unsafe
@@ -746,10 +808,12 @@ void SaveD3D11State(u8* ctx, D3D11StateBackup& st) needs(Ffi)
         auto getVp = (fn(u8*, u32*, u8*) -> void)vtbl[95];
         getVp(ctx, (u32*)&st.numViewports, (u8*)&st.vp0);
     }
+    SaveShaderResources(ctx, &st);
 }
 
 void RestoreD3D11State(u8* ctx, D3D11StateBackup& st) needs(Ffi)
 {
+    RestoreShaderResources(ctx, &st);
     unsafe
     {
         u8*** vpp = (u8***)ctx;
@@ -911,11 +975,14 @@ export void RenderBlurPass(D3D11Renderer& r, u8* srcSrv, u8* dstRtv, f32 viewpor
 @overflow(wrap)
 export u32 RenderDrawListGpu(D3D11Renderer& r, u8* rtv, f32 viewportW, f32 viewportH, DrawList* dl) needs(Ffi)
 {
-    if (r.dev == (u8*)0 || r.ctx == (u8*)0 || rtv == (u8*)0 || dl == (DrawList*)0) return 0;
-    DrawBatch[256] batches;
+    if (r.dev == (u8*)0 || r.ctx == (u8*)0 || rtv == (u8*)0 || dl == (DrawList*)0 || r.batchBuf == (DrawBatch*)0) return 0;
     u32 batchCount = 0;
     u32 total = 0;
-    UploadBatches(&r, dl, viewportW, viewportH, &batches, &batchCount, &total);
+    unsafe
+    {
+        DrawBatch[]& batches = mem::MutView(r.batchBuf, (u64)r.maxBatches);
+        UploadBatches(&r, dl, viewportW, viewportH, batches, &batchCount, &total);
+    }
     if (batchCount == 0) return 0;
     D3D11StateBackup saved;
     SaveD3D11State(r.ctx, &saved);
@@ -923,18 +990,19 @@ export u32 RenderDrawListGpu(D3D11Renderer& r, u8* rtv, f32 viewportW, f32 viewp
     BindCommonPipeline(&r, rtv, viewportW, viewportH);
     for (i in 0..<(u64)batchCount)
     {
-        if (i < 256)
+        DrawBatch b;
+        unsafe
         {
-            DrawBatch b = batches[i];
-            UpdateConstants(&r, viewportW, viewportH, 4.0, b.start);
-            if (b.kind == 0)
-            {
-                DrawSdfPass(&r, b.count);
-            }
-            else
-            {
-                DrawTextPass(&r, b.count);
-            }
+            b = r.batchBuf[i];
+        }
+        UpdateConstants(&r, viewportW, viewportH, 4.0, b.start);
+        if (b.kind == 0)
+        {
+            DrawSdfPass(&r, b.count);
+        }
+        else
+        {
+            DrawTextPass(&r, b.count);
         }
     }
     return total;

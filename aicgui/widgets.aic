@@ -812,6 +812,210 @@ export void Dummy(GuiContext& c, f32 w, f32 h)
     RectF _r = c.NextItemRect(w, h);
 }
 
+/// Circular radio button row (sets `current = optionVal` on click).
+export bool RadioButton(GuiContext& c, str label, i32& current, i32 optionVal) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    bool selected = current == optionVal;
+    if (clicked && !selected)
+    {
+        current = optionVal;
+        selected = true;
+    }
+    f32 cx = r.x + 12.0;
+    f32 cy = r.y + (r.h * 0.5);
+    u32 ring = c.style.bgControl;
+    if (hovered)
+    {
+        ring = c.style.bgControlHover;
+    }
+    draw::AddFillCircle(c.draw, cx, cy, 8.0, ring);
+    if (selected)
+    {
+        draw::AddFillCircle(c.draw, cx, cy, 4.5, c.style.accent);
+    }
+    RectF textR = types::MakeRect(r.x + 28.0, r.y, r.w - 32.0, r.h);
+    draw::AddLabelText(c.draw, textR, label, c.style.textPrimary, draw::kAlignLeft, selected);
+    return clicked;
+}
+
+bool DragScrubBehavior(GuiContext& c, u64 id, RectF pillR, f32& value, f32 speed, f32 minVal, f32 maxVal, bool& outHovered)
+{
+    outHovered = c.IsHovered(pillR);
+    if (outHovered)
+    {
+        c.hotId = id;
+        if (c.LeftPressed())
+        {
+            c.activeId = id;
+            c.focusId = id;
+        }
+    }
+    if (c.activeId != id || !c.LeftDown()) return false;
+    f32 dx = c.input.mouseX - c.input.prevMouseX;
+    if (dx == 0.0) return false;
+    f32 next = types::ClampF32(value + (dx * speed), minVal, maxVal);
+    if (next == value) return false;
+    value = next;
+    return true;
+}
+
+/// ImGui-style horizontal drag float scrubber (click & drag left/right anywhere on the pill).
+export bool DragF32(GuiContext& c, str label, f32& value, f32 speed, f32 minVal, f32 maxVal) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    f32 pillW = types::MaxF32(96.0, r.w * 0.42);
+    RectF pillR = types::MakeRect(r.Right() - pillW, r.y + 2.0, pillW, r.h - 4.0);
+    bool hovered = false;
+    bool changed = DragScrubBehavior(&c, id, pillR, &value, speed, minVal, maxVal, &hovered);
+    RectF lblR = types::MakeRect(r.x + 6.0, r.y, (r.w - pillW) - 12.0, r.h);
+    draw::AddLabelText(c.draw, lblR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    u32 bg = c.style.bgControl;
+    u32 border = c.style.borderHairline;
+    if (c.activeId == id)
+    {
+        border = c.style.accent;
+    }
+    else
+    if (hovered)
+    {
+        bg = c.style.bgControlHover;
+    }
+    draw::AddFillRoundedRect(c.draw, pillR, c.style.controlRadius, bg);
+    draw::AddStrokeRoundedRect(c.draw, pillR, c.style.controlRadius, border, 1.0);
+    u8[24] numBuf;
+    u64 n = FormatF32Tenths(value, &numBuf);
+    unsafe
+    {
+        draw::AddText(c.draw, pillR, mem::Str((u8*)numBuf, n), c.style.textPrimary, draw::kAlignCenter, false);
+    }
+    return changed;
+}
+
+/// Hierarchical indented tree node (call `TreePop(&c)` when it returns true).
+export bool TreeNode(GuiContext& c, str label, bool& open) needs(Ffi)
+{
+    bool isOpen = CollapsingHeader(&c, label, &open);
+    if (isOpen)
+    {
+        c.Indent();
+    }
+    return isOpen;
+}
+
+export void TreePop(GuiContext& c)
+{
+    c.Unindent();
+}
+
+@overflow(wrap)
+u8 HexNib(u32 v)
+{
+    u32 d = v & 15;
+    if (d < 10) return (u8)(48 + d);
+    return (u8)(55 + d);
+}
+
+@overflow(wrap)
+u64 FormatHexRgb(u32 col, u8[]& out)
+{
+    if (out.len < 7) return 0;
+    out[0] = 35;
+    out[1] = HexNib(col >> 20);
+    out[2] = HexNib(col >> 16);
+    out[3] = HexNib(col >> 12);
+    out[4] = HexNib(col >> 8);
+    out[5] = HexNib(col >> 4);
+    out[6] = HexNib(col);
+    return 7;
+}
+
+void DrawSvGrid(GuiContext& c, RectF svR, f32 hue, f32 sat, f32 val) needs(Ffi)
+{
+    f32 cellW = svR.w / 12.0;
+    f32 cellH = svR.h / 8.0;
+    for (gy in 0..<8)
+    {
+        f32 v = 1.0 - (((f32)gy + 0.5) / 8.0);
+        for (gx in 0..<12)
+        {
+            f32 s = ((f32)gx + 0.5) / 12.0;
+            u32 cellCol = types::HsvToRgb(hue, s, v, 255);
+            RectF cr = types::MakeRect(svR.x + ((f32)gx * cellW), svR.y + ((f32)gy * cellH), cellW + 0.5, cellH + 0.5);
+            draw::AddFillRect(c.draw, cr, cellCol);
+        }
+    }
+    draw::AddStrokeRect(c.draw, svR, c.style.borderHairline, 1.0);
+    f32 px = svR.x + (types::ClampF32(sat, 0.0, 1.0) * svR.w);
+    f32 py = svR.y + ((1.0 - types::ClampF32(val, 0.0, 1.0)) * svR.h);
+    draw::AddFillCircle(c.draw, px, py, 6.0, types::Rgb(16, 18, 22));
+    draw::AddFillCircle(c.draw, px, py, 4.0, types::Rgb(255, 255, 255));
+}
+
+void DrawHueBar(GuiContext& c, RectF hueR, f32 hue) needs(Ffi)
+{
+    f32 segH = hueR.h / 18.0;
+    for (i in 0..<18)
+    {
+        f32 h = ((f32)i / 18.0) * 360.0;
+        RectF sr = types::MakeRect(hueR.x, hueR.y + ((f32)i * segH), hueR.w, segH + 0.5);
+        draw::AddFillRect(c.draw, sr, types::HsvToRgb(h, 1.0, 1.0, 255));
+    }
+    draw::AddStrokeRect(c.draw, hueR, c.style.borderHairline, 1.0);
+    f32 hy = hueR.y + ((types::ClampF32(hue, 0.0, 360.0) / 360.0) * hueR.h);
+    draw::AddFillRoundedRect(c.draw, types::MakeRect(hueR.x - 2.0, hy - 2.0, hueR.w + 4.0, 4.0), 2.0, types::Rgb(255, 255, 255));
+}
+
+/// Interactive 2D HSV Color Picker (SV square + rainbow Hue bar + live swatch & hex readout).
+export bool ColorPickerHsv(GuiContext& c, str label, f32& hue, f32& sat, f32& val, u32& outColor) needs(Ffi)
+{
+    u64 svId = c.NextId(label);
+    u64 hueId = types::HashId(svId, "hue");
+    RectF r = c.NextItemRect(0.0, 136.0);
+    f32 hueW = 18.0;
+    RectF svR = types::MakeRect(r.x, r.y, (r.w - hueW) - 10.0, 104.0);
+    RectF hueR = types::MakeRect(r.Right() - hueW, r.y, hueW, 104.0);
+    bool changed = false;
+    if (c.IsHovered(svR) && c.LeftPressed())
+    {
+        c.activeId = svId;
+    }
+    if (c.IsHovered(hueR) && c.LeftPressed())
+    {
+        c.activeId = hueId;
+    }
+    if (c.activeId == svId && (c.LeftDown() || c.LeftPressed()) && svR.w > 1.0 && svR.h > 1.0)
+    {
+        sat = types::ClampF32((c.input.mouseX - svR.x) / svR.w, 0.0, 1.0);
+        val = 1.0 - types::ClampF32((c.input.mouseY - svR.y) / svR.h, 0.0, 1.0);
+        changed = true;
+    }
+    if (c.activeId == hueId && (c.LeftDown() || c.LeftPressed()) && hueR.h > 1.0)
+    {
+        hue = types::ClampF32(((c.input.mouseY - hueR.y) / hueR.h) * 359.0, 0.0, 359.0);
+        changed = true;
+    }
+    outColor = types::HsvToRgb(hue, sat, val, 255);
+    DrawSvGrid(&c, svR, hue, sat, val);
+    DrawHueBar(&c, hueR, hue);
+    RectF footR = types::MakeRect(r.x, r.y + 110.0, r.w, 24.0);
+    draw::AddFillRoundedRect(c.draw, types::MakeRect(footR.x, footR.y + 2.0, 28.0, 20.0), 4.0, outColor);
+    draw::AddStrokeRoundedRect(c.draw, types::MakeRect(footR.x, footR.y + 2.0, 28.0, 20.0), 4.0, c.style.borderHairline, 1.0);
+    draw::AddLabelText(c.draw, types::MakeRect(footR.x + 36.0, footR.y, footR.w - 110.0, footR.h), label, c.style.textPrimary, draw::kAlignLeft, false);
+    u8[12] hbuf;
+    u64 hn = FormatHexRgb(outColor, &hbuf);
+    unsafe
+    {
+        draw::AddText(c.draw, types::MakeRect(footR.x, footR.y, footR.w - 4.0, footR.h), mem::Str((u8*)hbuf, hn), c.style.textMuted, draw::kAlignRight, false);
+    }
+    return changed;
+}
+
 test "Toggle flips value on mouse press + release"
 {
     GuiContext c = ctx::NewContext();
@@ -917,8 +1121,21 @@ test "KeyBind arms on click, binds F1, clears on Escape, and extended widgets em
     TableHeader2(&c, "Metric", "Value");
     TableRow2(&c, "FPS", "240");
     PlotBars(&c, "Frame", samples, 4.0, 36.0);
-    Dummy(&c, 10.0, 8.0);
+    i32 radio = 0;
+    bool _rb = RadioButton(&c, "Option A", &radio, 0);
+    f32 dragV = 1.0;
+    bool _dv = DragF32(&c, "Gamma", &dragV, 0.01, 0.5, 2.0);
+    f32 ch = 200.0;
+    f32 cs = 0.8;
+    f32 cv = 0.9;
+    u32 pickedCol = 0;
+    bool _cp = ColorPickerHsv(&c, "Accent", &ch, &cs, &cv, &pickedCol);
+    if (TreeNode(&c, "Node", &open))
+    {
+        Dummy(&c, 10.0, 8.0);
+        TreePop(&c);
+    }
     c.EndPanel();
     c.EndFrame();
-    expect (cleared && vk == 0 && draw::CmdCount(c.draw) > 20);
+    expect (cleared && vk == 0 && pickedCol != 0 && draw::CmdCount(c.draw) > 120);
 }

@@ -152,6 +152,116 @@ export i32 ClampI32(i32 v, i32 lo, i32 hi)
     return v;
 }
 
+void HsvSectorRgb(i32 idx, f32 c, f32 x, f32& outR, f32& outG, f32& outB)
+{
+    outR = 0.0;
+    outG = 0.0;
+    outB = 0.0;
+    if (idx == 0)
+    {
+        outR = c;
+        outG = x;
+        return;
+    }
+    if (idx == 1)
+    {
+        outR = x;
+        outG = c;
+        return;
+    }
+    if (idx == 2)
+    {
+        outG = c;
+        outB = x;
+        return;
+    }
+    if (idx == 3)
+    {
+        outG = x;
+        outB = c;
+        return;
+    }
+    if (idx == 4)
+    {
+        outR = x;
+        outB = c;
+        return;
+    }
+    outR = c;
+    outB = x;
+}
+
+/// Converts HSV (h in 0..360, s in 0..1, v in 0..1) to packed 0xAARRGGBB.
+export u32 HsvToRgb(f32 h, f32 s, f32 v, u8 a)
+{
+    f32 hh = ClampF32(h, 0.0, 360.0);
+    if (hh >= 360.0)
+    {
+        hh = 0.0;
+    }
+    f32 ss = ClampF32(s, 0.0, 1.0);
+    f32 vv = ClampF32(v, 0.0, 1.0);
+    f32 c = vv * ss;
+    f32 sec = hh / 60.0;
+    i32 idx = (i32)sec;
+    f32 frac = sec - (f32)idx;
+    f32 x = c * (1.0 - frac);
+    if ((idx & 1) == 0)
+    {
+        x = c * frac;
+    }
+    f32 m = vv - c;
+    f32 r = 0.0;
+    f32 g = 0.0;
+    f32 b = 0.0;
+    HsvSectorRgb(idx, c, x, &r, &g, &b);
+    u8 rb = (u8)ClampI32((i32)(((r + m) * 255.0) + 0.5), 0, 255);
+    u8 gb = (u8)ClampI32((i32)(((g + m) * 255.0) + 0.5), 0, 255);
+    u8 bb = (u8)ClampI32((i32)(((b + m) * 255.0) + 0.5), 0, 255);
+    return Rgba(rb, gb, bb, a);
+}
+
+/// Converts packed 0xAARRGGBB to HSV (h in 0..360, s in 0..1, v in 0..1).
+export void RgbToHsv(u32 col, f32& outH, f32& outS, f32& outV)
+{
+    f32 r = (f32)ColorR(col) / 255.0;
+    f32 g = (f32)ColorG(col) / 255.0;
+    f32 b = (f32)ColorB(col) / 255.0;
+    f32 hi = MaxF32(r, MaxF32(g, b));
+    f32 lo = MinF32(r, MinF32(g, b));
+    f32 d = hi - lo;
+    outV = hi;
+    outS = 0.0;
+    if (hi > 0.0001)
+    {
+        outS = d / hi;
+    }
+    if (d <= 0.0001)
+    {
+        outH = 0.0;
+        return;
+    }
+    f32 h = 0.0;
+    if (hi == r)
+    {
+        h = 60.0 * ((g - b) / d);
+    }
+    else
+    if (hi == g)
+    {
+        h = 60.0 * (((b - r) / d) + 2.0);
+    }
+    else
+    {
+        h = 60.0 * (((r - g) / d) + 4.0);
+    }
+    if (h < 0.0)
+    {
+        h = h + 360.0;
+    }
+    outH = h;
+}
+
 /// Returns the visible prefix before '#' (zgui/ImGui style `"Apply#row1"` -> `"Apply"`).
 export u64 DisplayLabelLen(str label)
 {
@@ -200,4 +310,11 @@ test "Rect hit test, inset, intersect, packed Color, and HashId"
     u64 idB = HashId(0, "Apply#2");
     expect (idA != 0 && idB != 0 && idA != idB);
     expect (DisplayLabelLen("Apply#1") == 5 && DisplayLabelLen("Plain") == 5);
+    u32 red = HsvToRgb(0.0, 1.0, 1.0, 255);
+    expect (ColorR(red) == 255 && ColorG(red) == 0 && ColorB(red) == 0);
+    f32 hh = 0.0;
+    f32 ss = 0.0;
+    f32 vv = 0.0;
+    RgbToHsv(Rgb(0, 255, 0), &hh, &ss, &vv);
+    expect (hh > 119.0 && hh < 121.0 && ss > 0.99 && vv > 0.99);
 }

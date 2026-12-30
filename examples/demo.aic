@@ -33,6 +33,9 @@ struct DemoState
     f32 renderScale;
     f32 fov;
     f32 brightness;
+    f32 accentH;
+    f32 accentS;
+    f32 accentV;
     i32 fpsLimit;
     f32 progress;
     f32 scrollY;
@@ -83,6 +86,9 @@ DemoState DefaultDemoState()
     st.renderScale = 100.0;
     st.fov = 103.0;
     st.brightness = 1.0;
+    st.accentH = 219.0;
+    st.accentS = 0.69;
+    st.accentV = 1.0;
     st.fpsLimit = 240;
     st.progress = 0.68;
     st.scrollY = 0.0;
@@ -292,30 +298,14 @@ void DrawGeneralPage(GuiContext& c, DemoState& st) needs(Ffi)
 void DrawAccentPicker(GuiContext& c, DemoState& st) needs(Ffi)
 {
     widgets::Separator(&c);
-    widgets::SectionHeader(&c, "Accent");
-    c.BeginColumns(2);
-    if (widgets::ColorRow(&c, "Cobalt", types::Rgb(79, 140, 255), st.accentIdx == 0))
+    widgets::SectionHeader(&c, "Custom Accent (HSV)");
+    u32 picked = c.style.accent;
+    if (widgets::ColorPickerHsv(&c, "Accent Color", &st.accentH, &st.accentS, &st.accentV, &picked))
     {
-        st.accentIdx = 0;
-        ApplyAccent(&c, 0);
+        c.style.accent = picked;
+        c.style.accentHover = types::HsvToRgb(st.accentH, types::MaxF32(0.0, st.accentS - 0.1), types::MinF32(1.0, st.accentV + 0.08), 255);
     }
-    if (widgets::ColorRow(&c, "Emerald", types::Rgb(34, 197, 94), st.accentIdx == 1))
-    {
-        st.accentIdx = 1;
-        ApplyAccent(&c, 1);
-    }
-    c.NextColumn();
-    if (widgets::ColorRow(&c, "Amber", types::Rgb(245, 158, 11), st.accentIdx == 2))
-    {
-        st.accentIdx = 2;
-        ApplyAccent(&c, 2);
-    }
-    if (widgets::ColorRow(&c, "Rose", types::Rgb(244, 63, 94), st.accentIdx == 3))
-    {
-        st.accentIdx = 3;
-        ApplyAccent(&c, 3);
-    }
-    c.EndColumns();
+    bool _drag = widgets::DragF32(&c, "Gamma Scrub", &st.brightness, 0.005, 0.5, 1.5);
 }
 
 @overflow(wrap)
