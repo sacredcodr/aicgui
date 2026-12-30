@@ -45,6 +45,11 @@ struct DemoState
     f32 ddPopY;
     f32 vsPopX;
     f32 vsPopY;
+    f32 menuPopX;
+    f32 menuPopY;
+    f32 ctxPopX;
+    f32 ctxPopY;
+    f32 sidebarW;
     f32 dpiScale;
     i32 fpsLimit;
     f32 progress;
@@ -110,6 +115,11 @@ DemoState DefaultDemoState()
     st.ddPopY = 140.0;
     st.vsPopX = 280.0;
     st.vsPopY = 180.0;
+    st.menuPopX = 8.0;
+    st.menuPopY = 32.0;
+    st.ctxPopX = 240.0;
+    st.ctxPopY = 160.0;
+    st.sidebarW = 188.0;
     st.dpiScale = 1.0;
     st.fpsLimit = 240;
     st.progress = 0.68;
@@ -176,16 +186,63 @@ void SwitchPage(DemoState& st, i32 page)
     }
 }
 
-f32 SidebarWidth(f32 viewW, f32 dpi)
+f32 TopBarHeight(f32 dpi)
 {
-    return types::ClampF32(viewW * 0.22, 148.0 * dpi, 210.0 * dpi);
+    return 30.0 * dpi;
+}
+
+f32 ClampedSidebarW(DemoState st, f32 viewW)
+{
+    f32 minW = 148.0 * st.dpiScale;
+    f32 maxW = types::MinF32(320.0 * st.dpiScale, viewW * 0.42);
+    if (maxW < minW) return minW;
+    return types::ClampF32(st.sidebarW, minW, maxW);
+}
+
+void ToggleDarkTheme(GuiContext& c, DemoState& st)
+{
+    bool dark = !HasOpt(st, kOptDarkTheme);
+    SetOpt(&st, kOptDarkTheme, dark);
+    if (dark)
+    {
+        c.style = style::DefaultDarkStyle();
+    }
+    else
+    {
+        c.style = style::DefaultLightStyle();
+    }
+    style::ApplyDpiScale(&c.style, st.dpiScale);
+    ApplyAccent(&c, st.accentIdx);
+}
+
+void DrawTopMenuBar(GuiContext& c, DemoState& st) needs(Ffi)
+{
+    f32 barH = TopBarHeight(st.dpiScale);
+    bool _mb = c.BeginMenuBar(barH);
+    u64 fileId = types::HashId(0, "menu_file_popup");
+    u64 viewId = types::HashId(0, "menu_view_popup");
+    u64 helpId = types::HashId(0, "menu_help_modal");
+    if (widgets::MenuBarItem(&c, "File", 48.0 * st.dpiScale, c.openPopupId == fileId, &st.menuPopX, &st.menuPopY))
+    {
+        c.OpenPopup(fileId);
+    }
+    if (widgets::MenuBarItem(&c, "View", 50.0 * st.dpiScale, c.openPopupId == viewId, &st.menuPopX, &st.menuPopY))
+    {
+        c.OpenPopup(viewId);
+    }
+    if (widgets::MenuBarItem(&c, "Help", 48.0 * st.dpiScale, c.openPopupId == helpId, &st.menuPopX, &st.menuPopY))
+    {
+        c.OpenPopup(helpId);
+    }
+    c.EndMenuBar();
 }
 
 void DrawSidebar(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
 {
-    f32 pad = 14.0 * st.dpiScale;
-    f32 sideW = SidebarWidth(w, st.dpiScale);
-    RectF sideR = types::MakeRect(pad, pad, sideW, h - (pad * 2.0));
+    f32 topY = TopBarHeight(st.dpiScale);
+    f32 pad = 12.0 * st.dpiScale;
+    f32 sideW = ClampedSidebarW(st, w);
+    RectF sideR = types::MakeRect(pad, topY + pad, sideW, (h - topY) - (pad * 2.0));
     bool _open = c.BeginPanel("aicgui", sideR);
     if (widgets::Selectable(&c, "General", st.activePage == 0))
     {
@@ -207,17 +264,7 @@ void DrawSidebar(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
     bool dark = HasOpt(st, kOptDarkTheme);
     if (widgets::Toggle(&c, "Dark Theme", &dark))
     {
-        SetOpt(&st, kOptDarkTheme, dark);
-        if (dark)
-        {
-            c.style = style::DefaultDarkStyle();
-        }
-        else
-        {
-            c.style = style::DefaultLightStyle();
-        }
-        style::ApplyDpiScale(&c.style, st.dpiScale);
-        ApplyAccent(&c, st.accentIdx);
+        ToggleDarkTheme(&c, &st);
     }
     c.EndPanel();
 }
@@ -258,10 +305,12 @@ void DrawGeneralColumns(GuiContext& c, DemoState& st) needs(Ffi)
         c.OpenPopup(types::HashId(0, "vsync_opts_popup"));
     }
     bool lowLat = HasOpt(st, kOptLowLatency);
+    c.BeginDisabled(!vsync);
     if (widgets::Toggle(&c, "Low Latency", &lowLat))
     {
         SetOpt(&st, kOptLowLatency, lowLat);
     }
+    c.EndDisabled();
     bool _g = widgets::CheckboxFlags(&c, "Debug Grid", &st.options, kOptShowGrid);
     if (twoCol)
     {
@@ -484,12 +533,47 @@ void DrawMetricsPage(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
     }
 }
 
+void DrawActivePageBody(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
+{
+    if (st.activePage == 0)
+    {
+        DrawGeneralPage(&c, &st);
+        return;
+    }
+    if (st.activePage == 1)
+    {
+        DrawDisplayPage(&c, &st);
+        return;
+    }
+    if (st.activePage == 2)
+    {
+        DrawInputScrollPage(&c, &st);
+        return;
+    }
+    DrawMetricsPage(&c, &st, w, h);
+}
+
+void UpdateSidebarSplitter(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
+{
+    f32 topY = TopBarHeight(st.dpiScale);
+    f32 pad = 12.0 * st.dpiScale;
+    f32 sideW = ClampedSidebarW(st, w);
+    f32 splitX = pad + sideW + (pad * 0.5);
+    f32 minSplit = pad + (148.0 * st.dpiScale) + (pad * 0.5);
+    f32 maxSplit = pad + types::MaxF32(148.0 * st.dpiScale, types::MinF32(320.0 * st.dpiScale, w * 0.42)) + (pad * 0.5);
+    if (widgets::SplitterV(&c, "sidebar_split", &splitX, minSplit, maxSplit, topY + pad, (h - topY) - (pad * 2.0)))
+    {
+        st.sidebarW = (splitX - pad) - (pad * 0.5);
+    }
+}
+
 void DrawMainContent(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
 {
-    f32 pad = 14.0 * st.dpiScale;
-    f32 sideW = SidebarWidth(w, st.dpiScale);
+    f32 topY = TopBarHeight(st.dpiScale);
+    f32 pad = 12.0 * st.dpiScale;
+    f32 sideW = ClampedSidebarW(st, w);
     f32 mainX = (pad * 2.0) + sideW;
-    RectF mainR = types::MakeRect(mainX, pad, types::MaxF32(200.0, (w - mainX) - pad), h - (pad * 2.0));
+    RectF mainR = types::MakeRect(mainX, topY + pad, types::MaxF32(120.0, (w - mainX) - pad), (h - topY) - (pad * 2.0));
     str title = "General";
     if (st.activePage == 1)
     {
@@ -504,26 +588,13 @@ void DrawMainContent(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
         title = "Metrics";
     }
     bool _o = c.BeginScrollPanel(title, mainR, &st.scrollY, st.lastContentH);
-    if (st.activePage == 0)
-    {
-        DrawGeneralPage(&c, &st);
-    }
-    else
-    if (st.activePage == 1)
-    {
-        DrawDisplayPage(&c, &st);
-    }
-    else
-    if (st.activePage == 2)
-    {
-        DrawInputScrollPage(&c, &st);
-    }
-    else
-    {
-        DrawMetricsPage(&c, &st, w, h);
-    }
+    DrawActivePageBody(&c, &st, w, h);
     st.lastContentH = c.PanelContentHeight();
     c.EndPanel();
+    if (c.openPopupId == 0 && c.hotId == 0 && c.RightPressed() && types::RectContainsXY(mainR, c.input.mouseX, c.input.mouseY))
+    {
+        c.OpenPopupAtMouse(types::HashId(0, "main_ctx_menu"), 184.0 * st.dpiScale, 148.0 * st.dpiScale, &st.ctxPopX, &st.ctxPopY);
+    }
 }
 
 void DrawCanvasGrid(GuiContext& c, f32 w, f32 h) needs(Ffi)
@@ -574,8 +645,76 @@ void DrawAaDropdownPopup(GuiContext& c, DemoState& st) needs(Ffi)
     c.EndPanel();
 }
 
+void DrawContextMenuPopup(GuiContext& c, DemoState& st) needs(Ffi)
+{
+    f32 sc = st.dpiScale;
+    if (c.BeginPopup(types::HashId(0, "main_ctx_menu"), types::MakeRect(st.ctxPopX, st.ctxPopY, 184.0 * sc, 148.0 * sc)))
+    {
+        if (widgets::Selectable(&c, "Copy Profile#mc0", false))
+        {
+            bool _cp = c.SetClipboard((u8*)st.profileBuf, st.profileLen);
+            c.ClosePopup();
+            c.ShowToast("Profile copied", 1.5);
+        }
+        if (widgets::Selectable(&c, "Toggle Theme#mc1", false))
+        {
+            ToggleDarkTheme(&c, &st);
+            c.ClosePopup();
+        }
+        if (widgets::Selectable(&c, "Reset Defaults#mc2", false))
+        {
+            c.OpenPopup(types::HashId(0, "confirm_reset_modal"));
+        }
+        c.EndPanel();
+    }
+    if (c.BeginModal(types::HashId(0, "menu_help_modal"), "About aicgui", 340.0 * sc, 168.0 * sc))
+    {
+        widgets::LabelMuted(&c, "Zero-CRT immediate-mode GUI for aic.");
+        widgets::LabelMuted(&c, "Supports Win32 GDI + D3D11 GPU backends.");
+        c.Spacing(8.0);
+        if (widgets::AccentButton(&c, "Close", 100.0 * sc))
+        {
+            c.ClosePopup();
+        }
+        c.EndPanel();
+    }
+}
+
+void DrawMenuPopups(GuiContext& c, DemoState& st) needs(Ffi)
+{
+    f32 sc = st.dpiScale;
+    if (c.BeginPopup(types::HashId(0, "menu_file_popup"), types::MakeRect(st.menuPopX, st.menuPopY, 172.0 * sc, 108.0 * sc)))
+    {
+        if (widgets::Selectable(&c, "Reset Defaults#mf0", false))
+        {
+            c.OpenPopup(types::HashId(0, "confirm_reset_modal"));
+        }
+        if (widgets::Selectable(&c, "Exit#mf1", false))
+        {
+            user32::Quit(0);
+        }
+        c.EndPanel();
+    }
+    if (c.BeginPopup(types::HashId(0, "menu_view_popup"), types::MakeRect(st.menuPopX, st.menuPopY, 172.0 * sc, 108.0 * sc)))
+    {
+        if (widgets::Selectable(&c, "Toggle Theme#mv0", false))
+        {
+            ToggleDarkTheme(&c, &st);
+            c.ClosePopup();
+        }
+        if (widgets::Selectable(&c, "Toggle Grid#mv1", HasOpt(st, kOptShowGrid)))
+        {
+            SetOpt(&st, kOptShowGrid, !HasOpt(st, kOptShowGrid));
+            c.ClosePopup();
+        }
+        c.EndPanel();
+    }
+    DrawContextMenuPopup(&c, &st);
+}
+
 void DrawActivePopups(GuiContext& c, DemoState& st) needs(Ffi)
 {
+    DrawMenuPopups(&c, &st);
     u64 colId = types::HashId(0, "accent_color_popup");
     u32 picked = c.style.accent;
     if (widgets::ColorPickerPopup(&c, colId, st.colorPopX, st.colorPopY, "Accent Color", &st.accentH, &st.accentS, &st.accentV, &st.accentA, &picked))
@@ -628,6 +767,8 @@ void RenderCurrentFrame(u8* hwnd, Surface& surf, GuiContext& c, DemoState& st, I
     {
         DrawCanvasGrid(&c, inp.viewportW, inp.viewportH);
     }
+    DrawTopMenuBar(&c, &st);
+    UpdateSidebarSplitter(&c, &st, inp.viewportW, inp.viewportH);
     DrawSidebar(&c, &st, inp.viewportW, inp.viewportH);
     DrawMainContent(&c, &st, inp.viewportW, inp.viewportH);
     DrawActivePopups(&c, &st);
@@ -677,6 +818,7 @@ export i32 main() needs(Ffi)
     defer win32_gdi::FreeSurface(&surf);
     GuiContext c = ctx::NewContext();
     defer c.Free();
+    win32_gdi::AttachClipboard(&c);
     style::ApplyDpiScale(&c.style, dpi);
     DemoState st = DefaultDemoState();
     st.dpiScale = dpi;

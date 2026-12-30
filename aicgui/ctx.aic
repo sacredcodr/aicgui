@@ -28,6 +28,12 @@ export const u32 kKeyTab = 8;
 
 export const u32 kKeyDelete = 16;
 
+export const u32 kKeyCtrlC = 32;
+
+export const u32 kKeyCtrlV = 64;
+
+export const u32 kKeyCtrlA = 128;
+
 export const u32 kWinNone = 0;
 
 export const u32 kWinNoBorder = 1;
@@ -45,6 +51,8 @@ const u32 kLayoutSameLine = 2;
 const u32 kLayoutPopupJustOpened = 4;
 
 const u32 kCtxInPopup = 8;
+
+const u32 kCtxInputSelectAll = 32;
 
 /// Per-frame platform input snapshot (zero heap allocations).
 export struct InputState
@@ -96,11 +104,14 @@ export struct GuiContext
     LayoutState layout;
     DrawList* draw;
     AnimPool* animPool;
+    u8* clipSetFn;
+    u8* clipGetFn;
     u64 hotId;
     u64 activeId;
     u64 focusId;
     u64 openPopupId;
     u32 ctxFlags;
+    u32 disabledDepth;
     RectF activePopupRect;
     f32 dragOffX;
     f32 dragOffY;
@@ -176,11 +187,14 @@ export GuiContext NewContext() needs(Ffi)
     c.layout = EmptyLayout();
     c.draw = draw::AllocDrawList();
     c.animPool = (AnimPool*)mem::AllocZeroed(sizeof(AnimPool));
+    c.clipSetFn = (u8*)0;
+    c.clipGetFn = (u8*)0;
     c.hotId = 0;
     c.activeId = 0;
     c.focusId = 0;
     c.openPopupId = 0;
     c.ctxFlags = 0;
+    c.disabledDepth = 0;
     c.activePopupRect = types::MakeRect(0.0, 0.0, 0.0, 0.0);
     c.dragOffX = 0.0;
     c.dragOffY = 0.0;
@@ -266,6 +280,7 @@ export void GuiContext::BeginFrame(&self, InputState inp) needs(Ffi)
     }
     self.hotId = 0;
     self.idSeed = 0;
+    self.disabledDepth = 0;
     self.tooltipLen = 0;
     self.layout = EmptyLayout();
     self.frameCount = self.frameCount + 1;
@@ -382,8 +397,76 @@ bool GuiContext::MouseInPanel(&self)
     return inX && inY;
 }
 
+export bool GuiContext::IsDisabled(&self)
+{
+    return self.disabledDepth > 0;
+}
+
+/// Returns true when a popup/modal is open and we are NOT currently inside it.
+export bool GuiContext::IsBlockedByPopup(&self)
+{
+    return self.openPopupId != 0 && (self.ctxFlags & kCtxInPopup) == 0;
+}
+
+/// Disables interaction and dims subsequent controls until matching `EndDisabled()`.
+export void GuiContext::BeginDisabled(&self, bool disabled)
+{
+    if (disabled)
+    {
+        self.disabledDepth = self.disabledDepth + 1;
+    }
+}
+
+export void GuiContext::EndDisabled(&self)
+{
+    if (self.disabledDepth > 0)
+    {
+        self.disabledDepth = self.disabledDepth - 1;
+    }
+}
+
+export bool GuiContext::IsInputSelectedAll(&self)
+{
+    return (self.ctxFlags & kCtxInputSelectAll) != 0;
+}
+
+export void GuiContext::SetInputSelectedAll(&self, bool sel)
+{
+    if (sel)
+    {
+        self.ctxFlags = self.ctxFlags | kCtxInputSelectAll;
+    }
+    else
+    {
+        self.ctxFlags = self.ctxFlags & ~kCtxInputSelectAll;
+    }
+}
+
+/// Copies UTF-8 text via the attached platform clipboard callback, if any.
+export bool GuiContext::SetClipboard(&self, u8* ptr, u64 len) needs(Ffi)
+{
+    if (self.clipSetFn == (u8*)0) return false;
+    unsafe
+    {
+        auto cb = (fn(u8*, u64) -> bool)self.clipSetFn;
+        return cb(ptr, len);
+    }
+}
+
+/// Reads UTF-8 text via the attached platform clipboard callback, if any.
+export u64 GuiContext::GetClipboard(&self, u8[]& dst) needs(Ffi)
+{
+    if (self.clipGetFn == (u8*)0 || dst.len == 0) return 0;
+    unsafe
+    {
+        auto cb = (fn(u8*, u64) -> u64)self.clipGetFn;
+        return cb((u8*)dst, dst.len);
+    }
+}
+
 export bool GuiContext::IsHovered(&self, RectF r)
 {
+    if (self.IsDisabled()) return false;
     if (self.openPopupId != 0 && (self.ctxFlags & kCtxInPopup) == 0)
     {
         f32 px = self.activePopupRect.x;
@@ -440,13 +523,46 @@ export bool GuiContext::BeginPanel(&self, str title, RectF bounds) needs(Ffi)
     return self.BeginPanelEx(title, bounds, true);
 }
 
-/// Starts a clipped scrollable panel with mouse-wheel scrolling and overlay scrollbar.
+void GuiContext::HandleScrollbar(&self, str title, RectF bounds, f32& scrollY, f32 viewH, f32 contentHeight, f32 maxScroll) needs(Ffi)
+{
+    self.layout.contentWidth = self.layout.contentWidth - 12.0;
+    f32 trackH = types::MaxF32(1.0, viewH);
+    f32 thumbH = types::MinF32(trackH, types::MaxF32(28.0, trackH * (viewH / contentHeight)));
+    f32 travel = types::MaxF32(1.0, trackH - thumbH);
+    f32 frac = scrollY / maxScroll;
+    f32 thumbY = self.layout.contentStartY + (frac * travel);
+    RectF trackR = types::MakeRect(bounds.Right() - 10.0, self.layout.contentStartY, 8.0, trackH);
+    RectF thumbR = types::MakeRect(bounds.Right() - 8.0, thumbY, 4.0, thumbH);
+    u64 sbId = types::HashId(self.NextId(title), "vscroll");
+    bool hov = self.IsHovered(trackR);
+    if (hov && self.LeftPressed())
+    {
+        self.activeId = sbId;
+    }
+    if (self.activeId == sbId && !self.IsDisabled() && !self.IsBlockedByPopup() && (self.LeftDown() || self.LeftPressed()))
+    {
+        f32 nextFrac = types::ClampF32(((self.input.mouseY - self.layout.contentStartY) - (thumbH * 0.5)) / travel, 0.0, 1.0);
+        scrollY = nextFrac * maxScroll;
+        self.layout.scrollOffset = scrollY;
+        self.layout.cursorY = self.layout.contentStartY - scrollY;
+        thumbY = self.layout.contentStartY + (nextFrac * travel);
+        thumbR = types::MakeRect(bounds.Right() - 8.0, thumbY, 4.0, thumbH);
+    }
+    u32 thumbCol = types::WithAlpha(self.style.textMuted, 130);
+    if (self.activeId == sbId || hov)
+    {
+        thumbCol = self.style.accent;
+    }
+    draw::AddFillRoundedRect(self.draw, thumbR, 2.0, thumbCol);
+}
+
+/// Starts a clipped scrollable panel with mouse-wheel scrolling and draggable scrollbar.
 export bool GuiContext::BeginScrollPanel(&self, str title, RectF bounds, f32& scrollY, f32 contentHeight) needs(Ffi)
 {
     bool _ok = self.BeginPanel(title, bounds);
     f32 viewH = self.layout.panelRect.h - self.style.panelPadding;
     f32 maxScroll = types::MaxF32(0.0, contentHeight - viewH);
-    if (self.MouseInPanel() && self.input.wheelDelta != 0.0)
+    if (!self.IsDisabled() && !self.IsBlockedByPopup() && self.MouseInPanel() && self.input.wheelDelta != 0.0)
     {
         scrollY = scrollY - (self.input.wheelDelta * 36.0);
     }
@@ -455,15 +571,39 @@ export bool GuiContext::BeginScrollPanel(&self, str title, RectF bounds, f32& sc
     self.layout.cursorY = self.layout.contentStartY - scrollY;
     if (maxScroll > 0.5)
     {
-        self.layout.contentWidth = self.layout.contentWidth - 10.0;
-        f32 trackH = viewH;
-        f32 thumbH = types::MaxF32(24.0, trackH * (viewH / contentHeight));
-        f32 frac = scrollY / maxScroll;
-        f32 thumbY = self.layout.contentStartY + (frac * (trackH - thumbH));
-        RectF thumbR = types::MakeRect(bounds.Right() - 8.0, thumbY, 4.0, thumbH);
-        draw::AddFillRoundedRect(self.draw, thumbR, 2.0, types::WithAlpha(self.style.textMuted, 120));
+        self.HandleScrollbar(title, bounds, &scrollY, viewH, contentHeight, maxScroll);
     }
     return true;
+}
+
+/// Starts a full-width top menu bar with a hairline bottom divider.
+export bool GuiContext::BeginMenuBar(&self, f32 height) needs(Ffi)
+{
+    RectF barR = types::MakeRect(0.0, 0.0, self.input.viewportW, height);
+    draw::AddFillRect(self.draw, barR, self.style.bgPanel);
+    draw::AddLine(self.draw, 0.0, height - 1.0, self.input.viewportW, height - 1.0, self.style.borderHairline, 1.0);
+    draw::PushClipRect(self.draw, barR);
+    self.layout = EmptyLayout();
+    self.layout.panelRect = barR;
+    self.layout.cursorX = 8.0;
+    self.layout.cursorY = 2.0;
+    self.layout.contentStartY = 2.0;
+    self.layout.contentWidth = self.input.viewportW - 16.0;
+    self.layout.flags = kLayoutInPanel;
+    return true;
+}
+
+export void GuiContext::EndMenuBar(&self) needs(Ffi)
+{
+    self.EndPanel();
+}
+
+/// Opens a popup anchored at the current mouse position, clamped inside the viewport.
+export void GuiContext::OpenPopupAtMouse(&self, u64 id, f32 popW, f32 popH, f32& outX, f32& outY)
+{
+    outX = types::ClampF32(self.input.mouseX, 8.0, types::MaxF32(8.0, (self.input.viewportW - popW) - 8.0));
+    outY = types::ClampF32(self.input.mouseY, 8.0, types::MaxF32(8.0, (self.input.viewportH - popH) - 8.0));
+    self.OpenPopup(id);
 }
 
 /// Returns total height emitted inside the current panel (for feeding back to BeginScrollPanel).

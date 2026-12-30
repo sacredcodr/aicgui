@@ -13,6 +13,26 @@ extern "kernel32.dll" u8* GetModuleHandleW(u16* modName);
 
 extern "kernel32.dll" i32 MultiByteToWideChar(u32 cp, u32 flags, u8* src, i32 srcLen, u16* dst, i32 dstLen);
 
+extern "kernel32.dll" i32 WideCharToMultiByte(u32 cp, u32 flags, u16* src, i32 srcLen, u8* dst, i32 dstLen, u8* defCh, i32* usedDef);
+
+extern "kernel32.dll" u8* GlobalAlloc(u32 flags, u64 bytes);
+
+extern "kernel32.dll" u8* GlobalFree(u8* hMem);
+
+extern "kernel32.dll" u8* GlobalLock(u8* hMem);
+
+extern "kernel32.dll" i32 GlobalUnlock(u8* hMem);
+
+extern "user32.dll" i32 OpenClipboard(u8* hwnd);
+
+extern "user32.dll" i32 CloseClipboard();
+
+extern "user32.dll" i32 EmptyClipboard();
+
+extern "user32.dll" u8* GetClipboardData(u32 fmt);
+
+extern "user32.dll" u8* SetClipboardData(u32 fmt, u8* hMem);
+
 extern "user32.dll" u8* GetDC(u8* hwnd);
 
 extern "user32.dll" i32 ReleaseDC(u8* hwnd, u8* hdc);
@@ -78,6 +98,12 @@ const u64 kVkReturn = 0x0D;
 const u64 kVkEscape = 0x1B;
 
 const u64 kVkDelete = 0x2E;
+
+const i32 kVkControl = 0x11;
+
+const u32 kCfUnicodeText = 13;
+
+const u32 kGmemMoveable = 2;
 
 struct WinSize
 {
@@ -240,7 +266,7 @@ void PushTypedChar(i64 ch)
     atomic::Store(&g_dirty, 1);
 }
 
-void HandleKeyDown(u64 wp)
+void HandleKeyDown(u64 wp) needs(Ffi)
 {
     atomic::Store(&g_lastVkPressed, (i64)wp);
     u32 bit = 0;
@@ -263,6 +289,21 @@ void HandleKeyDown(u64 wp)
     if (wp == kVkDelete)
     {
         bit = ctx::kKeyDelete;
+    }
+    if (user32::KeyDown(kVkControl))
+    {
+        if (wp == 67)
+        {
+            bit = ctx::kKeyCtrlC;
+        }
+        if (wp == 86)
+        {
+            bit = ctx::kKeyCtrlV;
+        }
+        if (wp == 65)
+        {
+            bit = ctx::kKeyCtrlA;
+        }
     }
     if (bit != 0)
     {
@@ -444,6 +485,99 @@ u8* MakeUiFont(i32 heightPx, i32 weight) needs(Ffi)
     u16[32] face;
     bool _ok = ToWideZ("Segoe UI", &face);
     return CreateFontW(-heightPx, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, gdi32::kClearTypeQuality, 0, (u16*)face);
+}
+
+/// Copies UTF-8 bytes from raw pointer to the Windows clipboard (CF_UNICODETEXT).
+bool SetClipboardPtr(u8* srcPtr, u64 srcLen) needs(Ffi)
+{
+    i32 wlen = 0;
+    if (srcLen > 0 && srcPtr != (u8*)0)
+    {
+        wlen = MultiByteToWideChar(kCpUtf8, 0, srcPtr, (i32)srcLen, (u16*)0, 0);
+        if (wlen <= 0) return false;
+    }
+    u64 bytes = ((u64)wlen + 1) * 2;
+    u8* hMem = GlobalAlloc(kGmemMoveable, bytes);
+    if (hMem == (u8*)0) return false;
+    u8* ptr = GlobalLock(hMem);
+    if (ptr == (u8*)0)
+    {
+        u8* _fr = GlobalFree(hMem);
+        return false;
+    }
+    if (wlen > 0)
+    {
+        i32 _cv = MultiByteToWideChar(kCpUtf8, 0, srcPtr, (i32)srcLen, (u16*)ptr, wlen);
+    }
+    unsafe
+    {
+        u16* wp = (u16*)ptr;
+        wp[(u64)wlen] = 0;
+    }
+    i32 _ul = GlobalUnlock(hMem);
+    if (OpenClipboard((u8*)0) == 0)
+    {
+        u8* _fr = GlobalFree(hMem);
+        return false;
+    }
+    defer CloseClipboard();
+    i32 _em = EmptyClipboard();
+    if (SetClipboardData(kCfUnicodeText, hMem) == (u8*)0)
+    {
+        u8* _fr = GlobalFree(hMem);
+        return false;
+    }
+    return true;
+}
+
+/// Reads UTF-8 text from the Windows clipboard into a raw buffer and returns bytes written.
+@overflow(wrap)
+u64 GetClipboardPtr(u8* dstPtr, u64 dstCap) needs(Ffi)
+{
+    if (dstCap == 0 || dstPtr == (u8*)0 || OpenClipboard((u8*)0) == 0) return 0;
+    defer CloseClipboard();
+    u8* hMem = GetClipboardData(kCfUnicodeText);
+    if (hMem == (u8*)0) return 0;
+    u8* ptr = GlobalLock(hMem);
+    if (ptr == (u8*)0) return 0;
+    defer GlobalUnlock(hMem);
+    u64 maxW = dstCap / 3;
+    if (maxW == 0)
+    {
+        maxW = 1;
+    }
+    u64 wlen = 0;
+    unsafe
+    {
+        u16* wp = (u16*)ptr;
+        while (wlen < maxW && wp[wlen] != 0)
+        {
+            wlen = wlen + 1;
+        }
+    }
+    if (wlen == 0) return 0;
+    i32 n = WideCharToMultiByte(kCpUtf8, 0, (u16*)ptr, (i32)wlen, dstPtr, (i32)dstCap, (u8*)0, (i32*)0);
+    if (n <= 0) return 0;
+    return (u64)n;
+}
+
+/// Copies UTF-8 bytes to the Windows clipboard (CF_UNICODETEXT).
+export bool SetClipboardText(u8[] src) needs(Ffi)
+{
+    return SetClipboardPtr((u8*)src, src.len);
+}
+
+/// Reads UTF-8 text from the Windows clipboard into `dst` and returns bytes written.
+export u64 GetClipboardText(u8[]& dst) needs(Ffi)
+{
+    return GetClipboardPtr((u8*)dst, dst.len);
+}
+
+/// Attaches the Win32 system clipboard backend to a `GuiContext` for InputText Ctrl+C / Ctrl+V.
+export void AttachClipboard(GuiContext& c) needs(Ffi)
+{
+    c.clipSetFn = (u8*)SetClipboardPtr;
+    c.clipGetFn = (u8*)GetClipboardPtr;
 }
 
 /// Returns monitor DPI scale factor for `hwnd` (1.0 at 96 DPI, 1.5 at 144 DPI, etc.).

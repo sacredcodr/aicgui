@@ -138,6 +138,13 @@ export void KeyValueRow(GuiContext& c, str key, str value) needs(Ffi)
     draw::AddText(c.draw, rightR, value, c.style.textPrimary, draw::kAlignRight, false);
 }
 
+u32 DimIfDisabled(GuiContext& c, u32 col)
+{
+    if (!c.IsDisabled()) return col;
+    u8 a = (u8)((((col >> 24) & 0xFF) * 115) / 255);
+    return types::WithAlpha(col, a);
+}
+
 /// Neutral surface button with smooth hover/press animation.
 export bool Button(GuiContext& c, str label, f32 width) needs(Ffi)
 {
@@ -157,9 +164,9 @@ export bool Button(GuiContext& c, str label, f32 width) needs(Ffi)
     {
         bg = c.style.bgControlActive;
     }
-    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, bg);
-    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
-    draw::AddLabelText(c.draw, r, label, c.style.textPrimary, draw::kAlignCenter, false);
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, DimIfDisabled(&c, bg));
+    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, DimIfDisabled(&c, c.style.borderHairline), 1.0);
+    draw::AddLabelText(c.draw, r, label, DimIfDisabled(&c, c.style.textPrimary), draw::kAlignCenter, false);
     return clicked;
 }
 
@@ -178,8 +185,8 @@ export bool AccentButton(GuiContext& c, str label, f32 width) needs(Ffi)
     }
     f32 hAnim = c.Animate(id, ht, 18.0);
     u32 bg = anim::LerpColor(c.style.accent, c.style.accentHover, hAnim);
-    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, bg);
-    draw::AddLabelText(c.draw, r, label, c.style.textOnAccent, draw::kAlignCenter, true);
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, DimIfDisabled(&c, bg));
+    draw::AddLabelText(c.draw, r, label, DimIfDisabled(&c, c.style.textOnAccent), draw::kAlignCenter, true);
     return clicked;
 }
 
@@ -191,8 +198,9 @@ void DrawTogglePill(GuiContext& c, u64 id, RectF sw, bool value) needs(Ffi)
         target = 1.0;
     }
     f32 t = types::ClampF32(c.Spring(id, target, 24.0), 0.0, 1.0);
-    draw::AddFillRoundedRect(c.draw, sw, 10.0, anim::LerpColor(c.style.trackOff, c.style.accent, t));
-    draw::AddFillCircle(c.draw, (sw.x + 10.0) + (t * (sw.w - 20.0)), sw.y + (sw.h * 0.5), 7.0, c.style.knob);
+    u32 trackCol = DimIfDisabled(&c, anim::LerpColor(c.style.trackOff, c.style.accent, t));
+    draw::AddFillRoundedRect(c.draw, sw, 10.0, trackCol);
+    draw::AddFillCircle(c.draw, (sw.x + 10.0) + (t * (sw.w - 20.0)), sw.y + (sw.h * 0.5), 7.0, DimIfDisabled(&c, c.style.knob));
 }
 
 /// Compact single-line toggle switch row with spring-animated knob & color morph.
@@ -219,7 +227,7 @@ export bool Toggle(GuiContext& c, str label, bool& value) needs(Ffi)
         draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, types::WithAlpha(c.style.bgControl, ha));
     }
     RectF textR = types::MakeRect(r.x + 6.0, r.y, r.w - 52.0, r.h);
-    draw::AddLabelText(c.draw, textR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    draw::AddLabelText(c.draw, textR, label, DimIfDisabled(&c, c.style.textPrimary), draw::kAlignLeft, false);
     RectF sw = types::MakeRect((r.Right() - 36.0) - 4.0, r.y + ((r.h - 20.0) * 0.5), 36.0, 20.0);
     DrawTogglePill(&c, id, sw, value);
     return clicked;
@@ -346,23 +354,80 @@ export bool ColorRow(GuiContext& c, str label, u32 swatchColor, bool active) nee
     return clicked;
 }
 
-bool ApplyInputKeys(GuiContext& c, u8[]& buf, u64& len)
+bool ApplyClipboardKeys(GuiContext& c, u8[]& buf, u64& len) needs(Ffi)
 {
+    if (c.KeyPressed(ctx::kKeyCtrlA))
+    {
+        c.SetInputSelectedAll(len > 0);
+        return false;
+    }
+    if (c.KeyPressed(ctx::kKeyCtrlC))
+    {
+        bool _cp = c.SetClipboard((u8*)buf, len);
+        return false;
+    }
+    if (!c.KeyPressed(ctx::kKeyCtrlV)) return false;
+    u8[128] clip;
+    u64 n = c.GetClipboard(&clip);
+    if (n == 0) return false;
+    if (n > clip.len)
+    {
+        n = clip.len;
+    }
     bool changed = false;
+    if (c.IsInputSelectedAll())
+    {
+        if (len > 0)
+        {
+            changed = true;
+        }
+        len = 0;
+        c.SetInputSelectedAll(false);
+    }
+    for (i in 0..<n)
+    {
+        u8 ch = clip[i];
+        if (ch >= 32 && ch <= 126 && len < buf.len)
+        {
+            buf[len] = ch;
+            len = len + 1;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+bool ApplyInputKeys(GuiContext& c, u8[]& buf, u64& len) needs(Ffi)
+{
+    bool changed = ApplyClipboardKeys(&c, buf, &len);
     if (c.KeyPressed(ctx::kKeyBackspace) && len > 0)
     {
-        len = len - 1;
+        if (c.IsInputSelectedAll())
+        {
+            len = 0;
+            c.SetInputSelectedAll(false);
+        }
+        else
+        {
+            len = len - 1;
+        }
         changed = true;
     }
     if (c.KeyPressed(ctx::kKeyDelete) && len > 0)
     {
         len = 0;
+        c.SetInputSelectedAll(false);
         changed = true;
     }
     u32 count = c.input.charCount;
     if (count > 4)
     {
         count = 4;
+    }
+    if (count > 0 && c.IsInputSelectedAll())
+    {
+        len = 0;
+        c.SetInputSelectedAll(false);
     }
     for (i in 0..<count)
     {
@@ -380,20 +445,26 @@ bool ApplyInputKeys(GuiContext& c, u8[]& buf, u64& len)
 void DrawInputField(GuiContext& c, RectF r, RectF fieldR, str label, u8[]& buf, u64 len, bool focused) needs(Ffi)
 {
     RectF lblR = types::MakeRect(r.x + 6.0, r.y, (r.w - fieldR.w) - 12.0, r.h);
-    draw::AddText(c.draw, lblR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    draw::AddText(c.draw, lblR, label, DimIfDisabled(&c, c.style.textPrimary), draw::kAlignLeft, false);
     u32 border = c.style.borderHairline;
     if (focused)
     {
         border = c.style.accent;
     }
-    draw::AddFillRoundedRect(c.draw, fieldR, c.style.controlRadius, c.style.bgControl);
-    draw::AddStrokeRoundedRect(c.draw, fieldR, c.style.controlRadius, border, 1.0);
+    draw::AddFillRoundedRect(c.draw, fieldR, c.style.controlRadius, DimIfDisabled(&c, c.style.bgControl));
+    draw::AddStrokeRoundedRect(c.draw, fieldR, c.style.controlRadius, DimIfDisabled(&c, border), 1.0);
     RectF innerR = types::MakeRect(fieldR.x + 8.0, fieldR.y, fieldR.w - 16.0, fieldR.h);
     draw::PushClipRect(c.draw, innerR);
+    if (focused && c.IsInputSelectedAll() && len > 0)
+    {
+        f32 selW = types::MinF32(innerR.w, ((f32)len * 7.2) + 4.0);
+        RectF selR = types::MakeRect(innerR.x, fieldR.y + 5.0, selW, fieldR.h - 10.0);
+        draw::AddFillRoundedRect(c.draw, selR, 3.0, types::WithAlpha(c.style.accent, 90));
+    }
     unsafe
     {
         str valStr = mem::Str((u8*)buf, len);
-        draw::AddText(c.draw, innerR, valStr, c.style.textPrimary, draw::kAlignLeft, false);
+        draw::AddText(c.draw, innerR, valStr, DimIfDisabled(&c, c.style.textPrimary), draw::kAlignLeft, false);
     }
     draw::PopClipRect(c.draw);
     if (focused)
@@ -403,7 +474,7 @@ void DrawInputField(GuiContext& c, RectF r, RectF fieldR, str label, u8[]& buf, 
     }
 }
 
-/// Editable single-line text input row (click to focus, type, Backspace/Delete, Enter/Esc).
+/// Editable single-line text input row (click to focus, type, Ctrl+C/V/A, Backspace/Delete, Enter/Esc).
 export bool InputText(GuiContext& c, str label, u8[]& buf, u64& len) needs(Ffi)
 {
     if (len > buf.len)
@@ -420,20 +491,23 @@ export bool InputText(GuiContext& c, str label, u8[]& buf, u64& len) needs(Ffi)
         if (c.LeftPressed())
         {
             c.focusId = id;
+            c.SetInputSelectedAll(false);
         }
     }
     else
     if (c.focusId == id && c.LeftPressed())
     {
         c.focusId = 0;
+        c.SetInputSelectedAll(false);
     }
-    bool focused = c.focusId == id;
+    bool focused = (c.focusId == id) && !c.IsDisabled() && !c.IsBlockedByPopup();
     bool changed = false;
     if (focused)
     {
         if (c.KeyPressed(ctx::kKeyEnter) || c.KeyPressed(ctx::kKeyEscape))
         {
             c.focusId = 0;
+            c.SetInputSelectedAll(false);
             focused = false;
         }
         else
@@ -456,7 +530,7 @@ bool SliderDragValue(GuiContext& c, u64 id, RectF r, f32& value, f32 minVal, f32
             c.focusId = id;
         }
     }
-    if (c.activeId != id || (!c.LeftDown() && !c.LeftPressed()) || r.w <= 1.0) return false;
+    if (c.activeId != id || c.IsDisabled() || c.IsBlockedByPopup() || (!c.LeftDown() && !c.LeftPressed()) || r.w <= 1.0) return false;
     f32 t = types::ClampF32((c.input.mouseX - r.x) / r.w, 0.0, 1.0);
     f32 next = minVal + (t * (maxVal - minVal));
     if (next == value) return false;
@@ -467,17 +541,17 @@ bool SliderDragValue(GuiContext& c, u64 id, RectF r, f32& value, f32 minVal, f32
 void DrawSliderVisual(GuiContext& c, u64 id, RectF r, str label, str valStr, f32 frac) needs(Ffi)
 {
     f32 smoothFrac = types::ClampF32(c.Animate(types::HashId(id, "fill"), frac, 22.0), 0.0, 1.0);
-    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, DimIfDisabled(&c, c.style.bgControl));
     if (smoothFrac > 0.005)
     {
         RectF fillR = types::MakeRect(r.x, r.y, r.w * smoothFrac, r.h);
-        draw::AddFillRoundedRect(c.draw, fillR, c.style.controlRadius, types::WithAlpha(c.style.accent, 175));
+        draw::AddFillRoundedRect(c.draw, fillR, c.style.controlRadius, DimIfDisabled(&c, types::WithAlpha(c.style.accent, 175)));
     }
-    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
+    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, DimIfDisabled(&c, c.style.borderHairline), 1.0);
     RectF lblR = types::MakeRect(r.x + 10.0, r.y, r.w - 70.0, r.h);
-    draw::AddLabelText(c.draw, lblR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    draw::AddLabelText(c.draw, lblR, label, DimIfDisabled(&c, c.style.textPrimary), draw::kAlignLeft, false);
     RectF valR = types::MakeRect(r.x, r.y, r.w - 10.0, r.h);
-    draw::AddText(c.draw, valR, valStr, c.style.textPrimary, draw::kAlignRight, false);
+    draw::AddText(c.draw, valR, valStr, DimIfDisabled(&c, c.style.textPrimary), draw::kAlignRight, false);
 }
 
 /// Inline filled-bar float slider (label left, value right, click/drag anywhere on row).
@@ -1360,6 +1434,103 @@ test "SliderF32 drags value and InputText edits buffer"
     c.EndPanel();
     c.EndFrame();
     expect (edited && nameLen == 2 && nameBuf[0] == 65 && nameBuf[1] == 66);
+}
+
+/// Compact top menu bar button inside `BeginMenuBar`; advances cursor horizontally.
+export bool MenuBarItem(GuiContext& c, str label, f32 width, bool active, f32& outAx, f32& outAy) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    f32 h = types::MaxF32(22.0, c.layout.panelRect.h - 4.0);
+    RectF r = types::MakeRect(c.layout.cursorX, c.layout.cursorY, width, h);
+    c.layout.cursorX = r.Right() + 4.0;
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    if (active)
+    {
+        draw::AddFillRoundedRect(c.draw, r, 4.0, types::WithAlpha(c.style.accent, 48));
+    }
+    else
+    if (hovered)
+    {
+        draw::AddFillRoundedRect(c.draw, r, 4.0, c.style.bgControl);
+    }
+    u32 tc = c.style.textMuted;
+    if (active || hovered)
+    {
+        tc = c.style.textPrimary;
+    }
+    draw::AddLabelText(c.draw, r, label, tc, draw::kAlignCenter, false);
+    if (clicked)
+    {
+        outAx = r.x;
+        outAy = (c.layout.panelRect.y + c.layout.panelRect.h) + 2.0;
+    }
+    return clicked;
+}
+
+/// Draggable vertical pane splitter between side-by-side panels (returns true while moved).
+export bool SplitterV(GuiContext& c, str idLabel, f32& splitPos, f32 minPos, f32 maxPos, f32 topY, f32 height) needs(Ffi)
+{
+    u64 id = c.NextId(idLabel);
+    RectF hitR = types::MakeRect(splitPos - 5.0, topY, 10.0, height);
+    bool hovered = c.IsHovered(hitR);
+    if (hovered)
+    {
+        c.hotId = id;
+        if (c.LeftPressed())
+        {
+            c.activeId = id;
+        }
+    }
+    bool dragging = (c.activeId == id) && !c.IsDisabled() && !c.IsBlockedByPopup() && (c.LeftDown() || c.LeftPressed());
+    bool changed = false;
+    if (dragging)
+    {
+        f32 next = types::ClampF32(c.input.mouseX, minPos, maxPos);
+        if (next != splitPos)
+        {
+            splitPos = next;
+            changed = true;
+        }
+    }
+    if (hovered || dragging)
+    {
+        f32 lw = 2.0;
+        RectF barR = types::MakeRect(splitPos - (lw * 0.5), topY + 6.0, lw, types::MaxF32(4.0, height - 12.0));
+        draw::AddFillRoundedRect(c.draw, barR, 1.0, c.style.accent);
+    }
+    return changed;
+}
+
+test "BeginDisabled blocks clicks, SplitterV drags, and MenuBarItem emits cleanly"
+{
+    GuiContext c = ctx::NewContext();
+    defer c.Free();
+    InputState inp = ctx::EmptyInput(800.0, 600.0);
+    inp.mouseX = 200.0;
+    inp.mouseY = 120.0;
+    inp.buttons = ctx::kBtnLeftDown | ctx::kBtnLeftPressed | ctx::kBtnLeftReleased;
+    f32 splitX = 200.0;
+    f32 ax = 0.0;
+    f32 ay = 0.0;
+    c.BeginFrame(inp);
+    bool _mb = c.BeginMenuBar(30.0);
+    bool _m0 = MenuBarItem(&c, "File", 52.0, false, &ax, &ay);
+    c.EndMenuBar();
+    bool _p = c.BeginPanel("Dis", types::MakeRect(10.0, 40.0, 300.0, 200.0));
+    c.BeginDisabled(true);
+    bool blocked = Button(&c, "Locked", 200.0);
+    c.EndDisabled();
+    c.EndPanel();
+    inp.mouseX = 240.0;
+    c.input.mouseX = 200.0;
+    c.input.buttons = ctx::kBtnLeftDown | ctx::kBtnLeftPressed;
+    bool _s0 = SplitterV(&c, "side_split", &splitX, 140.0, 320.0, 40.0, 400.0);
+    c.input.mouseX = 250.0;
+    bool moved = SplitterV(&c, "side_split", &splitX, 140.0, 320.0, 40.0, 400.0);
+    c.EndFrame();
+    expect (!blocked && moved && splitX == 250.0);
 }
 
 test "KeyBind arms on click, binds F1, clears on Escape, and extended widgets emit cleanly"
