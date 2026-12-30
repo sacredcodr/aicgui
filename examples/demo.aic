@@ -244,10 +244,20 @@ void DrawGeneralColumns(GuiContext& c, DemoState& st) needs(Ffi)
     }
     c.NextColumn();
     widgets::SectionHeader(&c, "Tuning");
-    bool _s = widgets::SliderF32(&c, "Render Scale", &st.renderScale, 50.0, 200.0);
+    if (widgets::SliderF32(&c, "Render Scale", &st.renderScale, 50.0, 200.0))
+    {
+        st.progress = types::ClampF32(st.renderScale / 200.0, 0.1, 1.0);
+    }
     bool _f = widgets::SliderF32(&c, "Field of View", &st.fov, 60.0, 120.0);
     bool _c = widgets::SliderI32(&c, "FPS Limit", &st.fpsLimit, 60, 500);
     c.EndColumns();
+}
+
+void SetBudgetPreset(GuiContext& c, DemoState& st, f32 frac, f32 scale, str msg)
+{
+    st.progress = frac;
+    st.renderScale = scale;
+    c.ShowToast(msg, 1.4);
 }
 
 void DrawLayoutTab(GuiContext& c, DemoState& st) needs(Ffi)
@@ -255,22 +265,22 @@ void DrawLayoutTab(GuiContext& c, DemoState& st) needs(Ffi)
     widgets::SectionHeader(&c, "SameLine Strip");
     if (widgets::Button(&c, "25%", 72.0))
     {
-        st.progress = 0.25;
+        SetBudgetPreset(&c, &st, 0.25, 50.0, "Frame budget: 25%");
     }
     c.SameLine();
     if (widgets::Button(&c, "50%", 72.0))
     {
-        st.progress = 0.50;
+        SetBudgetPreset(&c, &st, 0.50, 100.0, "Frame budget: 50%");
     }
     c.SameLine();
     if (widgets::Button(&c, "75%", 72.0))
     {
-        st.progress = 0.75;
+        SetBudgetPreset(&c, &st, 0.75, 150.0, "Frame budget: 75%");
     }
     c.SameLine();
     if (widgets::AccentButton(&c, "100%", 72.0))
     {
-        st.progress = 1.0;
+        SetBudgetPreset(&c, &st, 1.0, 200.0, "Frame budget: 100%");
     }
     widgets::Separator(&c);
     widgets::SectionHeader(&c, "Indented Hierarchy");
@@ -564,7 +574,6 @@ void RenderCurrentFrame(u8* hwnd, Surface& surf, GuiContext& c, DemoState& st, I
     {
         DrawCanvasGrid(&c, inp.viewportW, inp.viewportH);
     }
-    st.progress = types::ClampF32(st.renderScale / 200.0, 0.1, 1.0);
     DrawSidebar(&c, &st, inp.viewportH);
     DrawMainContent(&c, &st, inp.viewportW, inp.viewportH);
     DrawActivePopups(&c, &st);
