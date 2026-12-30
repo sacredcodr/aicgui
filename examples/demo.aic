@@ -1,6 +1,5 @@
 module demo needs(Ffi);
 
-import std::time;
 import std::win::user32;
 import std::win::dwmapi;
 import aicgui::types;
@@ -186,7 +185,6 @@ export i32 main() needs(Ffi)
             win32_gdi::RenderDrawList(&surf, c.draw);
             win32_gdi::Present(&surf, hwnd);
         }
-        time::SleepMs(16);
     }
     return 0;
 }
