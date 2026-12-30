@@ -42,6 +42,8 @@ const u32 kLayoutSameLine = 2;
 
 const u32 kLayoutPopupJustOpened = 4;
 
+const u32 kCtxInPopup = 8;
+
 /// Per-frame platform input snapshot (zero heap allocations).
 export struct InputState
 {
@@ -96,6 +98,7 @@ export struct GuiContext
     u64 focusId;
     u64 openPopupId;
     u32 ctxFlags;
+    RectF activePopupRect;
     f32 dragOffX;
     f32 dragOffY;
     u64 idSeed;
@@ -170,6 +173,7 @@ export GuiContext NewContext() needs(Ffi)
     c.focusId = 0;
     c.openPopupId = 0;
     c.ctxFlags = 0;
+    c.activePopupRect = types::MakeRect(0.0, 0.0, 0.0, 0.0);
     c.dragOffX = 0.0;
     c.dragOffY = 0.0;
     c.idSeed = 0;
@@ -280,6 +284,16 @@ bool GuiContext::MouseInPanel(&self)
 
 export bool GuiContext::IsHovered(&self, RectF r)
 {
+    if (self.openPopupId != 0 && (self.ctxFlags & kCtxInPopup) == 0)
+    {
+        f32 px = self.activePopupRect.x;
+        f32 py = self.activePopupRect.y;
+        f32 pw = self.activePopupRect.w;
+        f32 ph = self.activePopupRect.h;
+        bool inPopX = (self.input.mouseX >= px) && (self.input.mouseX < (px + pw));
+        bool inPopY = (self.input.mouseY >= py) && (self.input.mouseY < (py + ph));
+        if (inPopX && inPopY) return false;
+    }
     if ((self.layout.flags & kLayoutInPanel) != 0)
     {
         if (!self.MouseInPanel())
@@ -414,6 +428,7 @@ export void GuiContext::OpenPopup(&self, u64 id)
 export void GuiContext::ClosePopup(&self)
 {
     self.openPopupId = 0;
+    self.activePopupRect = types::MakeRect(0.0, 0.0, 0.0, 0.0);
 }
 
 /// Begins a clean single-edge floating popup panel if `id` is open.
@@ -424,14 +439,16 @@ export bool GuiContext::BeginPopup(&self, u64 id, RectF bounds) needs(Ffi)
     self.ctxFlags = self.ctxFlags & ~kLayoutPopupJustOpened;
     if (self.KeyPressed(kKeyEscape))
     {
-        self.openPopupId = 0;
+        self.ClosePopup();
         return false;
     }
     if (!justOpened && self.LeftPressed() && !types::RectContainsXY(bounds, self.input.mouseX, self.input.mouseY))
     {
-        self.openPopupId = 0;
+        self.ClosePopup();
         return false;
     }
+    self.activePopupRect = bounds;
+    self.ctxFlags = self.ctxFlags | kCtxInPopup;
     return self.BeginPanel("", bounds);
 }
 
@@ -440,6 +457,7 @@ export void GuiContext::EndPanel(&self) needs(Ffi)
     if ((self.layout.flags & kLayoutInPanel) == 0) return;
     draw::PopClipRect(self.draw);
     self.layout.flags = self.layout.flags & ~kLayoutInPanel;
+    self.ctxFlags = self.ctxFlags & ~kCtxInPopup;
 }
 
 /// Computes the next widget rectangle in the active panel and advances the cursor.

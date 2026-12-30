@@ -44,10 +44,12 @@ struct DemoState
     f32 scrollY;
     f32 lastContentH;
     u64 lastCmdCount;
+    i32 selectedSlot;
     u8[48] profileBuf;
     u64 profileLen;
     u8[48] hostBuf;
     u64 hostLen;
+    f32[16] frameHist;
 };
 
 global u8* g_hwnd;
@@ -100,6 +102,11 @@ DemoState DefaultDemoState()
     st.scrollY = 0.0;
     st.lastContentH = 420.0;
     st.lastCmdCount = 0;
+    st.selectedSlot = 0;
+    for (k in 0..<16)
+    {
+        st.frameHist[k] = 1.4;
+    }
     CopyLiteral("Default", &st.profileBuf, &st.profileLen);
     CopyLiteral("127.0.0.1:7777", &st.hostBuf, &st.hostLen);
     return st;
@@ -317,7 +324,7 @@ void DrawAccentPicker(GuiContext& c, DemoState& st) needs(Ffi)
             c.OpenPopup(popId);
         }
     }
-    bool _drag = widgets::DragF32(&c, "Gamma Scrub", &st.brightness, 0.005, 0.5, 1.5);
+    bool _drag = widgets::DragF32(&c, "Gamma Scrub", &st.brightness, 0.01, 0.5, 1.5);
 }
 
 @overflow(wrap)
@@ -368,17 +375,14 @@ void DrawInputScrollPage(GuiContext& c, DemoState& st) needs(Ffi)
     bool _h = widgets::InputText(&c, "Server Host", &st.hostBuf, &st.hostLen);
     bool _k = widgets::KeyBind(&c, "Menu Toggle Key", &st.menuKey);
     widgets::Separator(&c);
-    widgets::SectionHeader(&c, "Scrollable List");
+    widgets::SectionHeader(&c, "Scrollable Presets (Mouse Wheel)");
     for (i in 0..<14)
     {
-        u8[24] rowBuf;
-        u64 n = widgets::FormatI32((i32)(i + 1), &rowBuf);
         u64 prev = c.PushId("scroll_row");
         c.idSeed = c.idSeed + (u64)(i + 1);
-        unsafe
+        if (widgets::Selectable(&c, "Preset Slot", st.selectedSlot == (i32)i))
         {
-            str numStr = mem::Str((u8*)rowBuf, n);
-            widgets::KeyValueRow(&c, "Action Slot", numStr);
+            st.selectedSlot = (i32)i;
         }
         c.PopId(prev);
     }
@@ -386,34 +390,46 @@ void DrawInputScrollPage(GuiContext& c, DemoState& st) needs(Ffi)
 
 void DrawMetricsPage(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
 {
-    widgets::SectionHeader(&c, "Live Runtime");
+    widgets::SectionHeader(&c, "Live Frame History");
+    widgets::PlotBars(&c, "", st.frameHist, 4.0, 52.0);
+    widgets::Separator(&c);
+    widgets::TableHeader2(&c, "Setting / Metric", "Live Value");
+    str vsTxt = "Off";
+    if (HasOpt(st, kOptVsync))
+    {
+        vsTxt = "On";
+    }
+    widgets::TableRow2(&c, "VSync", vsTxt);
+    str grTxt = "Off";
+    if (HasOpt(st, kOptShowGrid))
+    {
+        grTxt = "On";
+    }
+    widgets::TableRow2(&c, "Debug Grid", grTxt);
     u8[24] b0;
     u64 n0 = widgets::FormatI32((i32)c.frameCount, &b0);
     unsafe
     {
-        widgets::KeyValueRow(&c, "Frames Rendered", mem::Str((u8*)b0, n0));
+        widgets::TableRow2(&c, "Frames Rendered", mem::Str((u8*)b0, n0));
     }
     u8[24] b1;
     u64 n1 = widgets::FormatI32((i32)st.lastCmdCount, &b1);
     unsafe
     {
-        widgets::KeyValueRow(&c, "Draw Commands", mem::Str((u8*)b1, n1));
+        widgets::TableRow2(&c, "Draw Commands", mem::Str((u8*)b1, n1));
     }
     u8[24] b2;
     u64 n2 = widgets::FormatI32((i32)w, &b2);
     unsafe
     {
-        widgets::KeyValueRow(&c, "Viewport Width", mem::Str((u8*)b2, n2));
+        widgets::TableRow2(&c, "Viewport Width", mem::Str((u8*)b2, n2));
     }
     u8[24] b3;
     u64 n3 = widgets::FormatI32((i32)h, &b3);
     unsafe
     {
-        widgets::KeyValueRow(&c, "Viewport Height", mem::Str((u8*)b3, n3));
+        widgets::TableRow2(&c, "Viewport Height", mem::Str((u8*)b3, n3));
     }
-    widgets::Separator(&c);
-    widgets::KeyValueRow(&c, "Renderer", "Win32 32-bit DIB + ClearType");
-    widgets::KeyValueRow(&c, "Idle CPU", "0% (Event-Driven WaitMessage)");
 }
 
 void DrawMainContent(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
@@ -454,11 +470,33 @@ void DrawMainContent(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
     c.EndPanel();
 }
 
+void DrawCanvasGrid(GuiContext& c, f32 w, f32 h) needs(Ffi)
+{
+    u32 gridCol = types::Rgba(255, 255, 255, 10);
+    f32 x = 32.0;
+    while (x < w)
+    {
+        draw::AddLine(c.draw, x, 0.0, x, h, gridCol, 1.0);
+        x = x + 32.0;
+    }
+    f32 y = 32.0;
+    while (y < h)
+    {
+        draw::AddLine(c.draw, 0.0, y, w, y, gridCol, 1.0);
+        y = y + 32.0;
+    }
+}
+
 void RenderCurrentFrame(u8* hwnd, Surface& surf, GuiContext& c, DemoState& st, InputState inp) needs(Ffi)
 {
     if (inp.viewportW <= 0.0 || inp.viewportH <= 0.0) return;
     win32_gdi::ResizeSurface(&surf, (i32)inp.viewportW, (i32)inp.viewportH);
     c.BeginFrame(inp);
+    if (HasOpt(st, kOptShowGrid))
+    {
+        DrawCanvasGrid(&c, inp.viewportW, inp.viewportH);
+    }
+    st.progress = types::ClampF32(st.renderScale / 200.0, 0.1, 1.0);
     DrawSidebar(&c, &st, inp.viewportH);
     DrawMainContent(&c, &st, inp.viewportW, inp.viewportH);
     u64 popId = types::HashId(0, "accent_color_popup");
@@ -470,6 +508,11 @@ void RenderCurrentFrame(u8* hwnd, Surface& surf, GuiContext& c, DemoState& st, I
     }
     c.EndFrame();
     st.lastCmdCount = draw::CmdCount(c.draw);
+    for (k in 0..<15)
+    {
+        st.frameHist[k] = st.frameHist[k + 1];
+    }
+    st.frameHist[15] = types::ClampF32((f32)st.lastCmdCount / 40.0, 0.4, 3.8);
     i64 curDark = 0;
     if (HasOpt(st, kOptDarkTheme))
     {

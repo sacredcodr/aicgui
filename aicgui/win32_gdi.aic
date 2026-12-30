@@ -1030,7 +1030,7 @@ u32 ConsumeMouseButtons()
     return btns;
 }
 
-/// Updates viewport width/height without consuming queued edge input events.
+/// Updates viewport width/height and live mouse-down bit without consuming edge events.
 @overflow(wrap)
 export void UpdateViewportSize(u8* hwnd, InputState& state) needs(Ffi)
 {
@@ -1039,6 +1039,14 @@ export void UpdateViewportSize(u8* hwnd, InputState& state) needs(Ffi)
     {
         state.viewportW = (f32)(cr.right - cr.left);
         state.viewportH = (f32)(cr.bottom - cr.top);
+    }
+    if (atomic::Load(&g_btnDown) != 0)
+    {
+        state.buttons = state.buttons | ctx::kBtnLeftDown;
+    }
+    else
+    {
+        state.buttons = state.buttons & ~ctx::kBtnLeftDown;
     }
 }
 
