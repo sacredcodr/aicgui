@@ -494,6 +494,7 @@ bool CreateGpuBuffers(u8* dev, D3D11Renderer& r) needs(Ffi)
 }
 
 /// Initializes D3D11Renderer on any existing ID3D11Device + ID3D11DeviceContext (standalone or DLL).
+@overflow(wrap)
 export bool InitRenderer(u8* dev, u8* ctx, D3D11Renderer& out) needs(Ffi)
 {
     unsafe

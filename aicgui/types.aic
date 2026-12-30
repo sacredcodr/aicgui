@@ -262,6 +262,35 @@ export void RgbToHsv(u32 col, f32& outH, f32& outS, f32& outV)
     outH = h;
 }
 
+u8 ToLowerAscii(u8 ch)
+{
+    if (ch >= 65 && ch <= 90) return ch + 32;
+    return ch;
+}
+
+/// Zero-alloc case-insensitive substring matcher (Dear ImGui ImGuiTextFilter equivalent).
+@overflow(wrap)
+export bool TextMatchesFilter(str text, u8[] query, u64 queryLen)
+{
+    if (queryLen == 0) return true;
+    if (queryLen > text.len || queryLen > query.len) return false;
+    u64 limit = (text.len - queryLen) + 1;
+    for (i in 0..<limit)
+    {
+        bool ok = true;
+        for (j in 0..<queryLen)
+        {
+            if (ToLowerAscii(text[i + j]) != ToLowerAscii(query[j]))
+            {
+                ok = false;
+                break;
+            }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
 /// Returns the visible prefix before '#' (zgui/ImGui style `"Apply#row1"` -> `"Apply"`).
 export u64 DisplayLabelLen(str label)
 {
@@ -317,4 +346,11 @@ test "Rect hit test, inset, intersect, packed Color, and HashId"
     f32 vv = 0.0;
     RgbToHsv(Rgb(0, 255, 0), &hh, &ss, &vv);
     expect (hh > 119.0 && hh < 121.0 && ss > 0.99 && vv > 0.99);
+    u8[4] q;
+    q[0] = 109;
+    q[1] = 115;
+    q[2] = 97;
+    q[3] = 97;
+    expect (TextMatchesFilter("Enable MSAA 4x", q, 4));
+    expect (!TextMatchesFilter("VSync", q, 4));
 }

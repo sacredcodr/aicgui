@@ -186,6 +186,7 @@ i64 UnpackHighI16(i64 lp)
     return v;
 }
 
+@overflow(wrap)
 void PushTypedChar(i64 ch)
 {
     i64 n = atomic::Load(&g_charCount);
@@ -317,6 +318,7 @@ i64 HandleExtraMouseMsg(u32 msg, u64 wp)
     return -1;
 }
 
+@overflow(wrap)
 i64 HandleMiscMsg(u32 msg, u64 wp) needs(Ffi)
 {
     if (HandleExtraMouseMsg(msg, wp) == 0) return 0;
@@ -384,6 +386,7 @@ i64 AppWndProc(u8* hwnd, u32 msg, u64 wp, i64 lp) needs(Ffi)
     return user32::DefWndProc(hwnd, msg, wp, lp);
 }
 
+@overflow(wrap)
 bool ToWideZ(str s, u16[]& dst) needs(Ffi)
 {
     if (dst.len < 2) return false;
@@ -534,6 +537,7 @@ void FillSpan(Surface& s, i32 y, i32 x0, i32 x1, u32 color)
     }
 }
 
+@overflow(wrap)
 void BlendPixelCov(Surface& s, i32 x, i32 y, u32 color, f32 cov)
 {
     if (cov <= 0.0 || x < 0 || y < 0 || x >= s.width || y >= s.height) return;
@@ -1080,6 +1084,7 @@ export void SnapshotInput(u8* hwnd, InputState& state, f32 dt) needs(Ffi)
 }
 
 /// Event-driven + VSync-paced Win32 pump: DwmFlush while animating, 0% CPU WaitMessage at rest.
+@overflow(wrap)
 export bool PumpInputAnimated(u8* hwnd, InputState& state, bool keepAnimating) needs(Ffi)
 {
     if (!DrainMessages()) return false;

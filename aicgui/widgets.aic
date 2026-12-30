@@ -1144,6 +1144,130 @@ export bool DropdownButton(GuiContext& c, str label, str currentText, f32& outAx
     return clicked;
 }
 
+/// Dear ImGui CheckboxFlags equivalent: toggles `flagBit` inside `flags` in one call.
+export bool CheckboxFlags(GuiContext& c, str label, u32& flags, u32 flagBit) needs(Ffi)
+{
+    bool on = (flags & flagBit) != 0;
+    if (!Checkbox(&c, label, &on)) return false;
+    if (on)
+    {
+        flags = flags | flagBit;
+    }
+    else
+    {
+        flags = flags & ~flagBit;
+    }
+    return true;
+}
+
+bool DrawStepperBtn(GuiContext& c, u64 id, RectF r, str glyph) needs(Ffi)
+{
+    bool hov = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hov, &held);
+    u32 bg = c.style.bgControl;
+    if (hov)
+    {
+        bg = c.style.bgControlHover;
+    }
+    draw::AddFillRoundedRect(c.draw, r, 4.0, bg);
+    draw::AddText(c.draw, r, glyph, c.style.textPrimary, draw::kAlignCenter, true);
+    return clicked;
+}
+
+/// Dear ImGui InputInt equivalent: compact right-aligned `-` / value / `+` integer stepper.
+@overflow(wrap)
+export bool InputI32(GuiContext& c, str label, i32& value, i32 step, i32 minVal, i32 maxVal) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    f32 btnSz = 26.0;
+    f32 boxW = 54.0;
+    RectF plusR = types::MakeRect((r.Right() - btnSz) - 2.0, r.y + 3.0, btnSz, r.h - 6.0);
+    RectF valR = types::MakeRect((plusR.x - boxW) - 4.0, r.y + 3.0, boxW, r.h - 6.0);
+    RectF minusR = types::MakeRect((valR.x - btnSz) - 4.0, r.y + 3.0, btnSz, r.h - 6.0);
+    bool changed = false;
+    if (DrawStepperBtn(&c, types::HashId(id, "sub"), minusR, "-"))
+    {
+        value = types::ClampI32(value - step, minVal, maxVal);
+        changed = true;
+    }
+    if (DrawStepperBtn(&c, types::HashId(id, "add"), plusR, "+"))
+    {
+        value = types::ClampI32(value + step, minVal, maxVal);
+        changed = true;
+    }
+    draw::AddLabelText(c.draw, types::MakeRect(r.x + 6.0, r.y, (minusR.x - r.x) - 10.0, r.h), label, c.style.textPrimary, draw::kAlignLeft, false);
+    draw::AddFillRoundedRect(c.draw, valR, 4.0, c.style.bgControl);
+    draw::AddStrokeRoundedRect(c.draw, valR, 4.0, c.style.borderHairline, 1.0);
+    u8[20] nbuf;
+    u64 nn = FormatI32(value, &nbuf);
+    unsafe
+    {
+        draw::AddText(c.draw, valR, mem::Str((u8*)nbuf, nn), c.style.textPrimary, draw::kAlignCenter, false);
+    }
+    return changed;
+}
+
+bool UpdateRangeDrag(GuiContext& c, u64 loId, u64 hiId, RectF r, f32& lo, f32& hi, f32 minVal, f32 maxVal, f32 span)
+{
+    f32 fLo = types::ClampF32((lo - minVal) / span, 0.0, 1.0);
+    f32 fHi = types::ClampF32((hi - minVal) / span, fLo, 1.0);
+    if (c.IsHovered(r) && c.LeftPressed() && r.w > 1.0)
+    {
+        f32 t = types::ClampF32((c.input.mouseX - r.x) / r.w, 0.0, 1.0);
+        f32 dLo = t - fLo;
+        if (dLo < 0.0)
+        {
+            dLo = -dLo;
+        }
+        f32 dHi = t - fHi;
+        if (dHi < 0.0)
+        {
+            dHi = -dHi;
+        }
+        if (dLo <= dHi)
+        {
+            c.activeId = loId;
+        }
+        else
+        {
+            c.activeId = hiId;
+        }
+    }
+    if ((c.activeId != loId && c.activeId != hiId) || (!c.LeftDown() && !c.LeftPressed()) || r.w <= 1.0) return false;
+    f32 t = types::ClampF32((c.input.mouseX - r.x) / r.w, 0.0, 1.0);
+    f32 v = minVal + (t * span);
+    if (c.activeId == loId)
+    {
+        lo = types::ClampF32(v, minVal, hi);
+    }
+    else
+    {
+        hi = types::ClampF32(v, lo, maxVal);
+    }
+    return true;
+}
+
+/// Dual-thumb float range slider (`lo..hi` within `minVal..maxVal`).
+export bool RangeSliderF32(GuiContext& c, str label, f32& lo, f32& hi, f32 minVal, f32 maxVal) needs(Ffi)
+{
+    u64 loId = c.NextId(label);
+    u64 hiId = types::HashId(loId, "hi");
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    f32 span = maxVal - minVal;
+    if (span <= 0.0001) return false;
+    bool changed = UpdateRangeDrag(&c, loId, hiId, r, &lo, &hi, minVal, maxVal, span);
+    f32 fLo = types::ClampF32((lo - minVal) / span, 0.0, 1.0);
+    f32 fHi = types::ClampF32((hi - minVal) / span, fLo, 1.0);
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+    RectF fillR = types::MakeRect(r.x + (r.w * fLo), r.y, types::MaxF32(4.0, r.w * (fHi - fLo)), r.h);
+    draw::AddFillRoundedRect(c.draw, fillR, c.style.controlRadius, types::WithAlpha(c.style.accent, 175));
+    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
+    draw::AddLabelText(c.draw, types::MakeRect(r.x + 10.0, r.y, r.w - 20.0, r.h), label, c.style.textPrimary, draw::kAlignLeft, false);
+    return changed;
+}
+
 /// Compact single-line color swatch button; returns true only when clicking the swatch chip.
 export bool ColorSwatchButton(GuiContext& c, str label, u32 swatchColor, f32& outAnchorX, f32& outAnchorY) needs(Ffi)
 {

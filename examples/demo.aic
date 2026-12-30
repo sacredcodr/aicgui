@@ -32,6 +32,8 @@ struct DemoState
     u32 options;
     f32 renderScale;
     f32 fov;
+    f32 rangeLo;
+    f32 rangeHi;
     f32 brightness;
     f32 accentH;
     f32 accentS;
@@ -94,6 +96,8 @@ DemoState DefaultDemoState()
     st.options = ((kOptDarkTheme | kOptVsync) | kOptLowLatency) | kOptRawInput;
     st.renderScale = 100.0;
     st.fov = 103.0;
+    st.rangeLo = 20.0;
+    st.rangeHi = 80.0;
     st.brightness = 1.0;
     st.accentH = 219.0;
     st.accentS = 0.69;
@@ -212,9 +216,7 @@ void DrawActionFooter(GuiContext& c, DemoState& st) needs(Ffi)
     c.SameLine();
     if (widgets::Button(&c, "Reset", 110.0))
     {
-        st = DefaultDemoState();
-        c.style = style::DefaultDarkStyle();
-        c.ShowToast("Defaults restored", 1.8);
+        c.OpenPopup(types::HashId(0, "confirm_reset_modal"));
     }
 }
 
@@ -237,11 +239,7 @@ void DrawGeneralColumns(GuiContext& c, DemoState& st) needs(Ffi)
     {
         SetOpt(&st, kOptLowLatency, lowLat);
     }
-    bool grid = HasOpt(st, kOptShowGrid);
-    if (widgets::Checkbox(&c, "Debug Grid", &grid))
-    {
-        SetOpt(&st, kOptShowGrid, grid);
-    }
+    bool _g = widgets::CheckboxFlags(&c, "Debug Grid", &st.options, kOptShowGrid);
     c.NextColumn();
     widgets::SectionHeader(&c, "Tuning");
     if (widgets::SliderF32(&c, "Render Scale", &st.renderScale, 50.0, 200.0))
@@ -249,7 +247,8 @@ void DrawGeneralColumns(GuiContext& c, DemoState& st) needs(Ffi)
         st.progress = types::ClampF32(st.renderScale / 200.0, 0.1, 1.0);
     }
     bool _f = widgets::SliderF32(&c, "Field of View", &st.fov, 60.0, 120.0);
-    bool _c = widgets::SliderI32(&c, "FPS Limit", &st.fpsLimit, 60, 500);
+    bool _c = widgets::InputI32(&c, "FPS Limit", &st.fpsLimit, 15, 60, 500);
+    bool _rg = widgets::RangeSliderF32(&c, "LOD Range", &st.rangeLo, &st.rangeHi, 0.0, 100.0);
     c.EndColumns();
 }
 
@@ -561,6 +560,25 @@ void DrawActivePopups(GuiContext& c, DemoState& st) needs(Ffi)
             SetOpt(&st, kOptLowLatency, lowLat);
         }
         bool _fl = widgets::SliderI32(&c, "Sync Cap", &st.fpsLimit, 60, 500);
+        c.EndPanel();
+    }
+    u64 modId = types::HashId(0, "confirm_reset_modal");
+    if (c.BeginModal(modId, "Reset Defaults?", 320.0, 148.0))
+    {
+        widgets::LabelMuted(&c, "Restore all settings to factory defaults.");
+        c.Spacing(10.0);
+        if (widgets::AccentButton(&c, "Confirm", 110.0))
+        {
+            st = DefaultDemoState();
+            c.style = style::DefaultDarkStyle();
+            c.ClosePopup();
+            c.ShowToast("Defaults restored", 1.8);
+        }
+        c.SameLine();
+        if (widgets::Button(&c, "Cancel", 110.0))
+        {
+            c.ClosePopup();
+        }
         c.EndPanel();
     }
 }

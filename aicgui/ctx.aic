@@ -552,6 +552,27 @@ export bool GuiContext::BeginPopup(&self, u64 id, RectF bounds) needs(Ffi)
     return self.BeginPanel("", bounds);
 }
 
+/// Begins a centered modal dialog with a dimmed scrim backdrop (closes on Escape).
+export bool GuiContext::BeginModal(&self, u64 id, str title, f32 w, f32 h) needs(Ffi)
+{
+    if (self.openPopupId != id) return false;
+    bool justOpened = (self.ctxFlags & kLayoutPopupJustOpened) != 0;
+    self.ctxFlags = self.ctxFlags & ~kLayoutPopupJustOpened;
+    if (!justOpened && self.KeyPressed(kKeyEscape))
+    {
+        self.ClosePopup();
+        return false;
+    }
+    RectF full = types::MakeRect(0.0, 0.0, self.input.viewportW, self.input.viewportH);
+    draw::AddFillRect(self.draw, full, types::Rgba(0, 0, 0, 145));
+    f32 mx = (self.input.viewportW - w) * 0.5;
+    f32 my = (self.input.viewportH - h) * 0.5;
+    RectF bounds = types::MakeRect(types::MaxF32(12.0, mx), types::MaxF32(12.0, my), w, h);
+    self.activePopupRect = full;
+    self.ctxFlags = self.ctxFlags | kCtxInPopup;
+    return self.BeginPanel(title, bounds);
+}
+
 export void GuiContext::EndPanel(&self) needs(Ffi)
 {
     if ((self.layout.flags & kLayoutInPanel) == 0) return;
