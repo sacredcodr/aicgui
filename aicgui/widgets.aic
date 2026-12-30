@@ -1045,6 +1045,49 @@ export bool ColorPickerHsv(GuiContext& c, str label, f32& hue, f32& sat, f32& va
     return ColorPickerRgba(&c, label, &hue, &sat, &val, &a, &outColor);
 }
 
+/// Compact single-line color swatch button; returns true on click and writes popup anchor.
+export bool ColorSwatchButton(GuiContext& c, str label, u32 swatchColor, f32& outAnchorX, f32& outAnchorY) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    RectF chip = types::MakeRect((r.Right() - 40.0) - 2.0, r.y + 5.0, 40.0, r.h - 10.0);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    if (hovered)
+    {
+        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+    }
+    RectF lblR = types::MakeRect(r.x + 6.0, r.y, r.w - 58.0, r.h);
+    draw::AddLabelText(c.draw, lblR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    draw::AddFillRoundedRect(c.draw, chip, 4.0, swatchColor);
+    u32 border = c.style.borderHairline;
+    if (hovered)
+    {
+        border = c.style.accent;
+    }
+    draw::AddStrokeRoundedRect(c.draw, chip, 4.0, border, 1.0);
+    if (clicked)
+    {
+        outAnchorX = chip.Right() - 256.0;
+        outAnchorY = chip.Bottom() + 6.0;
+    }
+    return clicked;
+}
+
+/// Renders a floating RGBA color picker popup if `popupId` is open (call after EndPanel).
+export bool ColorPickerPopup(GuiContext& c, u64 popupId, f32 anchorX, f32 anchorY, str label, f32& hue, f32& sat, f32& val, f32& alpha, u32& outColor) needs(Ffi)
+{
+    f32 popW = 256.0;
+    f32 popH = 168.0;
+    f32 px = types::ClampF32(anchorX, 12.0, types::MaxF32(12.0, (c.input.viewportW - popW) - 12.0));
+    f32 py = types::ClampF32(anchorY, 12.0, types::MaxF32(12.0, (c.input.viewportH - popH) - 12.0));
+    if (!c.BeginPopup(popupId, types::MakeRect(px, py, popW, popH))) return false;
+    bool changed = ColorPickerRgba(&c, label, &hue, &sat, &val, &alpha, &outColor);
+    c.EndPanel();
+    return changed;
+}
+
 test "Toggle flips value on mouse press + release"
 {
     GuiContext c = ctx::NewContext();

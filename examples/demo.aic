@@ -36,6 +36,9 @@ struct DemoState
     f32 accentH;
     f32 accentS;
     f32 accentV;
+    f32 accentA;
+    f32 colorPopX;
+    f32 colorPopY;
     i32 fpsLimit;
     f32 progress;
     f32 scrollY;
@@ -89,6 +92,9 @@ DemoState DefaultDemoState()
     st.accentH = 219.0;
     st.accentS = 0.69;
     st.accentV = 1.0;
+    st.accentA = 1.0;
+    st.colorPopX = 360.0;
+    st.colorPopY = 240.0;
     st.fpsLimit = 240;
     st.progress = 0.68;
     st.scrollY = 0.0;
@@ -298,12 +304,18 @@ void DrawGeneralPage(GuiContext& c, DemoState& st) needs(Ffi)
 void DrawAccentPicker(GuiContext& c, DemoState& st) needs(Ffi)
 {
     widgets::Separator(&c);
-    widgets::SectionHeader(&c, "Custom Accent (HSV)");
-    u32 picked = c.style.accent;
-    if (widgets::ColorPickerHsv(&c, "Accent Color", &st.accentH, &st.accentS, &st.accentV, &picked))
+    widgets::SectionHeader(&c, "Appearance");
+    u64 popId = types::HashId(0, "accent_color_popup");
+    if (widgets::ColorSwatchButton(&c, "Accent Color", c.style.accent, &st.colorPopX, &st.colorPopY))
     {
-        c.style.accent = picked;
-        c.style.accentHover = types::HsvToRgb(st.accentH, types::MaxF32(0.0, st.accentS - 0.1), types::MinF32(1.0, st.accentV + 0.08), 255);
+        if (c.openPopupId == popId)
+        {
+            c.ClosePopup();
+        }
+        else
+        {
+            c.OpenPopup(popId);
+        }
     }
     bool _drag = widgets::DragF32(&c, "Gamma Scrub", &st.brightness, 0.005, 0.5, 1.5);
 }
@@ -449,6 +461,13 @@ void RenderCurrentFrame(u8* hwnd, Surface& surf, GuiContext& c, DemoState& st, I
     c.BeginFrame(inp);
     DrawSidebar(&c, &st, inp.viewportH);
     DrawMainContent(&c, &st, inp.viewportW, inp.viewportH);
+    u64 popId = types::HashId(0, "accent_color_popup");
+    u32 picked = c.style.accent;
+    if (widgets::ColorPickerPopup(&c, popId, st.colorPopX, st.colorPopY, "Accent Color", &st.accentH, &st.accentS, &st.accentV, &st.accentA, &picked))
+    {
+        c.style.accent = types::WithAlpha(picked, 255);
+        c.style.accentHover = types::HsvToRgb(st.accentH, types::MaxF32(0.0, st.accentS - 0.1), types::MinF32(1.0, st.accentV + 0.08), 255);
+    }
     c.EndFrame();
     st.lastCmdCount = draw::CmdCount(c.draw);
     i64 curDark = 0;

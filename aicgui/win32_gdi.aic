@@ -733,6 +733,37 @@ void DrawFillCirclePx(Surface& s, f32 cx, f32 cy, f32 rad, RectF clip, u32 color
 }
 
 @overflow(wrap)
+void DrawGradientRectPx(Surface& s, RectF r, RectF clip, u32 topCol, u32 botCol)
+{
+    RectF c = r.Intersect(clip);
+    if (c.w <= 0.0 || c.h <= 0.0 || r.h <= 0.5) return;
+    i32 x0 = types::ClampI32((i32)c.x, 0, s.width);
+    i32 y0 = types::ClampI32((i32)c.y, 0, s.height);
+    i32 x1 = types::ClampI32((i32)(c.x + c.w), 0, s.width);
+    i32 y1 = types::ClampI32((i32)(c.y + c.h), 0, s.height);
+    u32 r0 = (topCol >> 16) & 255;
+    u32 g0 = (topCol >> 8) & 255;
+    u32 b0 = topCol & 255;
+    u32 a0 = (topCol >> 24) & 255;
+    u32 r1 = (botCol >> 16) & 255;
+    u32 g1 = (botCol >> 8) & 255;
+    u32 b1 = botCol & 255;
+    u32 a1 = (botCol >> 24) & 255;
+    for (y in y0..<y1)
+    {
+        f32 t = types::ClampF32(((f32)y - r.y) / r.h, 0.0, 1.0);
+        u32 ti = (u32)(t * 255.0);
+        u32 inv = 255 - ti;
+        u32 cr = ((r0 * inv) + (r1 * ti)) >> 8;
+        u32 cg = ((g0 * inv) + (g1 * ti)) >> 8;
+        u32 cb = ((b0 * inv) + (b1 * ti)) >> 8;
+        u32 ca = ((a0 * inv) + (a1 * ti)) >> 8;
+        u32 rowCol = ((cb | (cg << 8)) | (cr << 16)) | (ca << 24);
+        FillSpan(&s, y, x0, x1, rowCol);
+    }
+}
+
+@overflow(wrap)
 void DrawSvQuadPx(Surface& s, RectF r, RectF clip, u32 hueColor)
 {
     RectF c = r.Intersect(clip);
@@ -818,9 +849,8 @@ void DrawTextPx(Surface& s, DrawList* dl, DrawCmd cmd, RectF clip) needs(Ffi)
     u8* _rf = gdi32::Select(s.memDc, prevF);
 }
 
-void ExecuteCmd(Surface& s, DrawList* dl, DrawCmd cmd, RectF clip) needs(Ffi)
+void ExecuteShapeCmd(Surface& s, DrawCmd cmd, RectF r, RectF clip)
 {
-    RectF r = types::MakeRect(cmd.x, cmd.y, cmd.w, cmd.h);
     if (cmd.kind == draw::kDrawFillRect)
     {
         DrawFillRectPx(&s, r, clip, cmd.color);
@@ -831,7 +861,7 @@ void ExecuteCmd(Surface& s, DrawList* dl, DrawCmd cmd, RectF clip) needs(Ffi)
         DrawStrokeRoundedRectPx(&s, r, 0.0, types::MaxF32(1.0, cmd.thickness), clip, cmd.color);
         return;
     }
-    if (cmd.kind == draw::kDrawFillRoundedRect || cmd.kind == draw::kDrawBlurRect || cmd.kind == draw::kDrawGradientRect)
+    if (cmd.kind == draw::kDrawFillRoundedRect || cmd.kind == draw::kDrawBlurRect)
     {
         DrawFillRoundedRectPx(&s, r, cmd.radius, clip, cmd.color);
         return;
@@ -839,6 +869,15 @@ void ExecuteCmd(Surface& s, DrawList* dl, DrawCmd cmd, RectF clip) needs(Ffi)
     if (cmd.kind == draw::kDrawStrokeRoundedRect)
     {
         DrawStrokeRoundedRectPx(&s, r, cmd.radius, types::MaxF32(1.0, cmd.thickness), clip, cmd.color);
+    }
+}
+
+void ExecuteCmd(Surface& s, DrawList* dl, DrawCmd cmd, RectF clip) needs(Ffi)
+{
+    RectF r = types::MakeRect(cmd.x, cmd.y, cmd.w, cmd.h);
+    if (cmd.kind == draw::kDrawGradientRect)
+    {
+        DrawGradientRectPx(&s, r, clip, cmd.color, cmd.color2);
         return;
     }
     if (cmd.kind == draw::kDrawLine)
@@ -859,7 +898,9 @@ void ExecuteCmd(Surface& s, DrawList* dl, DrawCmd cmd, RectF clip) needs(Ffi)
     if (cmd.kind == draw::kDrawText)
     {
         DrawTextPx(&s, dl, cmd, clip);
+        return;
     }
+    ExecuteShapeCmd(&s, cmd, r, clip);
 }
 
 /// Renders an entire backend-agnostic DrawList onto the 32-bit BGRA DIB surface.

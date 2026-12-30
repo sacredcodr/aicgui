@@ -40,6 +40,8 @@ const u32 kLayoutInPanel = 1;
 
 const u32 kLayoutSameLine = 2;
 
+const u32 kLayoutPopupJustOpened = 4;
+
 /// Per-frame platform input snapshot (zero heap allocations).
 export struct InputState
 {
@@ -93,6 +95,7 @@ export struct GuiContext
     u64 activeId;
     u64 focusId;
     u64 openPopupId;
+    u32 ctxFlags;
     f32 dragOffX;
     f32 dragOffY;
     u64 idSeed;
@@ -166,6 +169,7 @@ export GuiContext NewContext() needs(Ffi)
     c.activeId = 0;
     c.focusId = 0;
     c.openPopupId = 0;
+    c.ctxFlags = 0;
     c.dragOffX = 0.0;
     c.dragOffY = 0.0;
     c.idSeed = 0;
@@ -404,6 +408,7 @@ export bool GuiContext::BeginWindow(&self, str title, f32& posX, f32& posY, f32 
 export void GuiContext::OpenPopup(&self, u64 id)
 {
     self.openPopupId = id;
+    self.ctxFlags = self.ctxFlags | kLayoutPopupJustOpened;
 }
 
 export void GuiContext::ClosePopup(&self)
@@ -415,12 +420,14 @@ export void GuiContext::ClosePopup(&self)
 export bool GuiContext::BeginPopup(&self, u64 id, RectF bounds) needs(Ffi)
 {
     if (self.openPopupId != id) return false;
+    bool justOpened = (self.ctxFlags & kLayoutPopupJustOpened) != 0;
+    self.ctxFlags = self.ctxFlags & ~kLayoutPopupJustOpened;
     if (self.KeyPressed(kKeyEscape))
     {
         self.openPopupId = 0;
         return false;
     }
-    if (self.LeftPressed() && !types::RectContainsXY(bounds, self.input.mouseX, self.input.mouseY))
+    if (!justOpened && self.LeftPressed() && !types::RectContainsXY(bounds, self.input.mouseX, self.input.mouseY))
     {
         self.openPopupId = 0;
         return false;
