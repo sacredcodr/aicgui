@@ -26,6 +26,8 @@ extern "user32.dll" i32 ReleaseCapture();
 
 extern "user32.dll" i32 ValidateRect(u8* hwnd, u8* rect);
 
+extern "user32.dll" i32 TrackMouseEvent(u8* lpEventTrack);
+
 extern "gdi32.dll" u8* CreateFontW(i32 h, i32 w, i32 esc, i32 orient, i32 weight, u32 italic, u32 under, u32 strike, u32 charset, u32 outPrec, u32 clipPrec, u32 qual, u32 pitch, u16* face);
 
 extern "gdi32.dll" i32 SetBkMode(u8* hdc, i32 mode);
@@ -48,6 +50,20 @@ const u32 kWmCancelMode = 0x001F;
 
 const u32 kWmCaptureChanged = 0x0215;
 
+const u32 kWmMouseLeave = 0x02A3;
+
+const u32 kTmeLeave = 2;
+
+const u64 kVkBack = 0x08;
+
+const u64 kVkTab = 0x09;
+
+const u64 kVkReturn = 0x0D;
+
+const u64 kVkEscape = 0x1B;
+
+const u64 kVkDelete = 0x2E;
+
 struct WinSize
 {
     i32 cx;
@@ -60,6 +76,16 @@ struct WinRect
     i32 top;
     i32 right;
     i32 bottom;
+};
+
+/// Win64 TRACKMOUSEEVENT (24 bytes).
+struct TrackMouseEventDesc
+{
+    u32 cbSize;
+    u32 dwFlags;
+    u8* hwndTrack;
+    u32 dwHoverTime;
+    u32 _pad;
 };
 
 /// Offscreen 32-bit BGRA DIB surface with cached ClearType UI fonts.
@@ -80,9 +106,9 @@ global i64 g_shouldQuit = 0;
 
 global i64 g_dirty = 1;
 
-global i64 g_mouseX = -1;
+global i64 g_mouseX = -10000;
 
-global i64 g_mouseY = -1;
+global i64 g_mouseY = -10000;
 
 global i64 g_btnDown = 0;
 
@@ -91,6 +117,49 @@ global i64 g_btnPressed = 0;
 global i64 g_btnReleased = 0;
 
 global i64 g_rbtnDown = 0;
+
+global i64 g_rbtnPressed = 0;
+
+global i64 g_rbtnReleased = 0;
+
+global i64 g_wheelTicks = 0;
+
+global i64 g_keysPressed = 0;
+
+global i64 g_charCount = 0;
+
+global i64 g_char0 = 0;
+
+global i64 g_char1 = 0;
+
+global i64 g_char2 = 0;
+
+global i64 g_char3 = 0;
+
+global i64 g_trackingLeave = 0;
+
+global i64 g_inPaint = 0;
+
+global u8* g_paintCb;
+
+/// Registers a live repaint callback invoked during modal Win32 resize and WM_PAINT.
+export void SetPaintCallback(u8* cbFn)
+{
+    g_paintCb = cbFn;
+}
+
+bool InvokeLivePaint() needs(Ffi)
+{
+    if (g_paintCb == (u8*)0 || atomic::Load(&g_inPaint) != 0) return false;
+    atomic::Store(&g_inPaint, 1);
+    unsafe
+    {
+        auto cb = (fn() -> void)g_paintCb;
+        cb();
+    }
+    atomic::Store(&g_inPaint, 0);
+    return true;
+}
 
 i64 UnpackLowI16(i64 lp)
 {
@@ -106,8 +175,72 @@ i64 UnpackHighI16(i64 lp)
     return v;
 }
 
+void PushTypedChar(i64 ch)
+{
+    i64 n = atomic::Load(&g_charCount);
+    if (n == 0)
+    {
+        atomic::Store(&g_char0, ch);
+    }
+    else
+    if (n == 1)
+    {
+        atomic::Store(&g_char1, ch);
+    }
+    else
+    if (n == 2)
+    {
+        atomic::Store(&g_char2, ch);
+    }
+    else
+    if (n == 3)
+    {
+        atomic::Store(&g_char3, ch);
+    }
+    else
+    {
+        return;
+    }
+    atomic::Store(&g_charCount, n + 1);
+    atomic::Store(&g_dirty, 1);
+}
+
+void HandleKeyDown(u64 wp)
+{
+    u32 bit = 0;
+    if (wp == kVkBack)
+    {
+        bit = ctx::kKeyBackspace;
+    }
+    if (wp == kVkReturn)
+    {
+        bit = ctx::kKeyEnter;
+    }
+    if (wp == kVkEscape)
+    {
+        bit = ctx::kKeyEscape;
+    }
+    if (wp == kVkTab)
+    {
+        bit = ctx::kKeyTab;
+    }
+    if (wp == kVkDelete)
+    {
+        bit = ctx::kKeyDelete;
+    }
+    if (bit == 0) return;
+    atomic::Store(&g_keysPressed, atomic::Load(&g_keysPressed) | (i64)bit);
+    atomic::Store(&g_dirty, 1);
+}
+
 i64 HandleMouseMsg(u8* hwnd, u32 msg, i64 lp) needs(Ffi)
 {
+    if (atomic::Load(&g_trackingLeave) == 0)
+    {
+        TrackMouseEventDesc tme = { .cbSize = 24, .dwFlags = kTmeLeave, .hwndTrack = hwnd, .dwHoverTime = 0, ._pad = 0 };
+        i32 _tr = TrackMouseEvent((u8*)&tme);
+        atomic::Store(&g_trackingLeave, 1);
+    }
     atomic::Store(&g_mouseX, UnpackLowI16(lp));
     atomic::Store(&g_mouseY, UnpackHighI16(lp));
     atomic::Store(&g_dirty, 1);
@@ -128,31 +261,45 @@ i64 HandleMouseMsg(u8* hwnd, u32 msg, i64 lp) needs(Ffi)
     if (msg == user32::kWmRButtonDown)
     {
         atomic::Store(&g_rbtnDown, 1);
+        atomic::Store(&g_rbtnPressed, 1);
         return 0;
     }
     if (msg == user32::kWmRButtonUp)
     {
         atomic::Store(&g_rbtnDown, 0);
+        atomic::Store(&g_rbtnReleased, 1);
     }
     return 0;
 }
 
-i64 AppWndProc(u8* hwnd, u32 msg, u64 wp, i64 lp) needs(Ffi)
+i64 HandleMiscMsg(u32 msg, u64 wp) needs(Ffi)
 {
-    if (msg == kWmEraseBkgnd) return 1;
-    if (msg == user32::kWmMouseMove || msg == user32::kWmLButtonDown || msg == user32::kWmLButtonUp || msg == user32::kWmRButtonDown || msg == user32::kWmRButtonUp)
+    if (msg == kWmMouseLeave)
     {
-        return HandleMouseMsg(hwnd, msg, lp);
-    }
-    if (msg == user32::kWmSize)
-    {
+        atomic::Store(&g_trackingLeave, 0);
+        atomic::Store(&g_mouseX, -10000);
+        atomic::Store(&g_mouseY, -10000);
         atomic::Store(&g_dirty, 1);
         return 0;
     }
-    if (msg == user32::kWmPaint)
+    if (msg == user32::kWmMouseWheel)
     {
-        i32 _v = ValidateRect(hwnd, (u8*)0);
+        i64 delta = UnpackHighI16((i64)wp);
+        atomic::Store(&g_wheelTicks, atomic::Load(&g_wheelTicks) + delta);
         atomic::Store(&g_dirty, 1);
+        return 0;
+    }
+    if (msg == user32::kWmKeyDown)
+    {
+        HandleKeyDown(wp);
+        return 0;
+    }
+    if (msg == user32::kWmChar)
+    {
+        if (wp >= 32 && wp <= 126)
+        {
+            PushTypedChar((i64)wp);
+        }
         return 0;
     }
     if (msg == kWmCancelMode || msg == kWmCaptureChanged)
@@ -167,6 +314,35 @@ i64 AppWndProc(u8* hwnd, u32 msg, u64 wp, i64 lp) needs(Ffi)
         user32::Quit(0);
         return 0;
     }
+    return -1;
+}
+
+i64 AppWndProc(u8* hwnd, u32 msg, u64 wp, i64 lp) needs(Ffi)
+{
+    if (msg == kWmEraseBkgnd) return 1;
+    if (msg == user32::kWmMouseMove || msg == user32::kWmLButtonDown || msg == user32::kWmLButtonUp || msg == user32::kWmRButtonDown || msg == user32::kWmRButtonUp)
+    {
+        return HandleMouseMsg(hwnd, msg, lp);
+    }
+    if (msg == user32::kWmSize)
+    {
+        if (!InvokeLivePaint())
+        {
+            atomic::Store(&g_dirty, 1);
+        }
+        return 0;
+    }
+    if (msg == user32::kWmPaint)
+    {
+        i32 _v = ValidateRect(hwnd, (u8*)0);
+        if (!InvokeLivePaint())
+        {
+            atomic::Store(&g_dirty, 1);
+        }
+        return 0;
+    }
+    i64 handled = HandleMiscMsg(msg, wp);
+    if (handled == 0) return 0;
     return user32::DefWndProc(hwnd, msg, wp, lp);
 }
 
@@ -275,7 +451,7 @@ u32 BlendColorFast(u32 dst, u32 sr, u32 sg, u32 sb, u32 a)
     return ((ob | (og << 8)) | (or_ << 16)) | 0xFF000000;
 }
 
-/// Tight horizontal span fill with opaque fast path and zero-idiv alpha blend.
+/// Tight horizontal span fill with 8-byte aligned 64-bit opaque path and zero-idiv alpha blend.
 @overflow(wrap)
 void FillSpan(Surface& s, i32 y, i32 x0, i32 x1, u32 color)
 {
@@ -655,17 +831,30 @@ export void Present(Surface& s, u8* hwnd) needs(Ffi)
     i32 _rel = ReleaseDC(hwnd, hdc);
 }
 
-/// Creates a Win32 overlapped window with Win11 dark title bar & rounded corners.
-export u8* CreateAppWindow(str title, i32 width, i32 height) needs(Ffi)
+void ResetGlobals()
 {
     atomic::Store(&g_shouldQuit, 0);
     atomic::Store(&g_dirty, 1);
-    atomic::Store(&g_mouseX, -1);
-    atomic::Store(&g_mouseY, -1);
+    atomic::Store(&g_mouseX, -10000);
+    atomic::Store(&g_mouseY, -10000);
     atomic::Store(&g_btnDown, 0);
     atomic::Store(&g_btnPressed, 0);
     atomic::Store(&g_btnReleased, 0);
     atomic::Store(&g_rbtnDown, 0);
+    atomic::Store(&g_rbtnPressed, 0);
+    atomic::Store(&g_rbtnReleased, 0);
+    atomic::Store(&g_wheelTicks, 0);
+    atomic::Store(&g_keysPressed, 0);
+    atomic::Store(&g_charCount, 0);
+    atomic::Store(&g_trackingLeave, 0);
+    atomic::Store(&g_inPaint, 0);
+    g_paintCb = (u8*)0;
+}
+
+/// Creates a Win32 overlapped window with Win11 dark title bar & rounded corners.
+export u8* CreateAppWindow(str title, i32 width, i32 height) needs(Ffi)
+{
+    ResetGlobals();
     u16[64] clsName;
     u16[128] titleW;
     if (!ToWideZ("AicGuiWindowClass", &clsName) || !ToWideZ(title, &titleW)) return (u8*)0;
@@ -695,27 +884,8 @@ bool DrainMessages() needs(Ffi)
     return atomic::Load(&g_shouldQuit) == 0;
 }
 
-/// Event-driven Win32 pump: 0% idle CPU via WaitMessage, instant wakeup on input/paint.
-export bool PumpInput(u8* hwnd, InputState& state, f32 dt) needs(Ffi)
+u32 ConsumeMouseButtons()
 {
-    if (!DrainMessages()) return false;
-    while (atomic::Load(&g_dirty) == 0 && atomic::Load(&g_shouldQuit) == 0)
-    {
-        i32 _w = WaitMessage();
-        if (!DrainMessages()) return false;
-    }
-    if (atomic::Load(&g_shouldQuit) != 0) return false;
-    atomic::Store(&g_dirty, 0);
-    WinRect cr = { .left = 0, .top = 0, .right = 0, .bottom = 0 };
-    if (GetClientRect(hwnd, (u8*)&cr) != 0)
-    {
-        state.viewportW = (f32)(cr.right - cr.left);
-        state.viewportH = (f32)(cr.bottom - cr.top);
-    }
-    state.prevMouseX = state.mouseX;
-    state.prevMouseY = state.mouseY;
-    state.mouseX = (f32)atomic::Load(&g_mouseX);
-    state.mouseY = (f32)atomic::Load(&g_mouseY);
     u32 btns = 0;
     if (atomic::Load(&g_btnDown) != 0)
     {
@@ -735,15 +905,72 @@ export bool PumpInput(u8* hwnd, InputState& state, f32 dt) needs(Ffi)
     {
         btns = btns | ctx::kBtnRightDown;
     }
-    state.buttons = btns;
+    if (atomic::Load(&g_rbtnPressed) != 0)
+    {
+        btns = btns | ctx::kBtnRightPressed;
+        atomic::Store(&g_rbtnPressed, 0);
+    }
+    if (atomic::Load(&g_rbtnReleased) != 0)
+    {
+        btns = btns | ctx::kBtnRightReleased;
+        atomic::Store(&g_rbtnReleased, 0);
+    }
+    return btns;
+}
+
+/// Updates viewport width/height without consuming queued edge input events.
+export void UpdateViewportSize(u8* hwnd, InputState& state) needs(Ffi)
+{
+    WinRect cr = { .left = 0, .top = 0, .right = 0, .bottom = 0 };
+    if (GetClientRect(hwnd, (u8*)&cr) != 0)
+    {
+        state.viewportW = (f32)(cr.right - cr.left);
+        state.viewportH = (f32)(cr.bottom - cr.top);
+    }
+}
+
+/// Captures current window client size, mouse, wheel, and keyboard input without blocking.
+export void SnapshotInput(u8* hwnd, InputState& state, f32 dt) needs(Ffi)
+{
+    UpdateViewportSize(hwnd, &state);
+    state.prevMouseX = state.mouseX;
+    state.prevMouseY = state.mouseY;
+    state.mouseX = (f32)atomic::Load(&g_mouseX);
+    state.mouseY = (f32)atomic::Load(&g_mouseY);
+    state.wheelDelta = (f32)atomic::Load(&g_wheelTicks) / 120.0;
+    atomic::Store(&g_wheelTicks, 0);
+    state.buttons = ConsumeMouseButtons();
+    state.keysPressed = (u32)atomic::Load(&g_keysPressed);
+    atomic::Store(&g_keysPressed, 0);
+    state.charCount = (u32)atomic::Load(&g_charCount);
+    state.char0 = (u32)atomic::Load(&g_char0);
+    state.char1 = (u32)atomic::Load(&g_char1);
+    state.char2 = (u32)atomic::Load(&g_char2);
+    state.char3 = (u32)atomic::Load(&g_char3);
+    atomic::Store(&g_charCount, 0);
     state.dt = dt;
+}
+
+/// Event-driven Win32 pump: 0% idle CPU via WaitMessage, instant wakeup on input/paint.
+export bool PumpInput(u8* hwnd, InputState& state, f32 dt) needs(Ffi)
+{
+    if (!DrainMessages()) return false;
+    while (atomic::Load(&g_dirty) == 0 && atomic::Load(&g_shouldQuit) == 0)
+    {
+        i32 _w = WaitMessage();
+        if (!DrainMessages()) return false;
+    }
+    if (atomic::Load(&g_shouldQuit) != 0) return false;
+    atomic::Store(&g_dirty, 0);
+    SnapshotInput(hwnd, &state, dt);
     return true;
 }
 
 test "Win32 GDI32 surface renders DrawList rounded rect, circle, and ClearType text"
 {
+    expect (sizeof(TrackMouseEventDesc) == 24);
     Surface s = CreateSurface(200, 120);
-    expect (s.pixels != (u8*)0 && s.memDc != (u8*)0);
+    expect (s.pixels != (u8*)0 && s.memDc != (u8*)0 && s.fontLineH > 8.0);
     defer FreeSurface(&s);
     DrawList* dl = draw::AllocDrawList();
     defer draw::FreeDrawList(dl);

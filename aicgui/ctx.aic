@@ -14,11 +14,23 @@ export const u32 kBtnRightDown = 8;
 
 export const u32 kBtnRightPressed = 16;
 
+export const u32 kBtnRightReleased = 32;
+
+export const u32 kKeyBackspace = 1;
+
+export const u32 kKeyEnter = 2;
+
+export const u32 kKeyEscape = 4;
+
+export const u32 kKeyTab = 8;
+
+export const u32 kKeyDelete = 16;
+
 const u32 kLayoutInPanel = 1;
 
 const u32 kLayoutSameLine = 2;
 
-/// Per-frame platform input snapshot.
+/// Per-frame platform input snapshot (zero heap allocations).
 export struct InputState
 {
     f32 mouseX;
@@ -27,6 +39,12 @@ export struct InputState
     f32 prevMouseY;
     f32 wheelDelta;
     u32 buttons;
+    u32 keysPressed;
+    u32 charCount;
+    u32 char0;
+    u32 char1;
+    u32 char2;
+    u32 char3;
     f32 dt;
     f32 viewportW;
     f32 viewportH;
@@ -43,6 +61,8 @@ export struct LayoutState
     f32 lastItemW;
     f32 lastItemH;
     f32 contentWidth;
+    f32 contentStartY;
+    f32 scrollOffset;
     f32 indent;
     i32 colCount;
     i32 colIndex;
@@ -63,6 +83,8 @@ export struct GuiContext
     u64 focusId;
     u64 idSeed;
     u64 frameCount;
+    u8[128] tooltipBuf;
+    u64 tooltipLen;
 };
 
 export bool GuiContext::LeftDown(&self)
@@ -90,19 +112,49 @@ export bool GuiContext::RightPressed(&self)
     return (self.input.buttons & kBtnRightPressed) != 0;
 }
 
+export bool GuiContext::RightReleased(&self)
+{
+    return (self.input.buttons & kBtnRightReleased) != 0;
+}
+
+export bool GuiContext::KeyPressed(&self, u32 keyBit)
+{
+    return (self.input.keysPressed & keyBit) != 0;
+}
+
+export u32 GuiContext::TypedChar(&self, u32 index)
+{
+    if (index == 0) return self.input.char0;
+    if (index == 1) return self.input.char1;
+    if (index == 2) return self.input.char2;
+    if (index == 3) return self.input.char3;
+    return 0;
+}
+
 export InputState EmptyInput(f32 viewportW, f32 viewportH)
 {
-    return InputState{ .mouseX = -1.0, .mouseY = -1.0, .prevMouseX = -1.0, .prevMouseY = -1.0, .wheelDelta = 0.0, .buttons = 0, .dt = 0.016, .viewportW = viewportW, .viewportH = viewportH };
+    return InputState{ .mouseX = -10000.0, .mouseY = -10000.0, .prevMouseX = -10000.0, .prevMouseY = -10000.0, .wheelDelta = 0.0, .buttons = 0, .keysPressed = 0, .charCount = 0, .char0 = 0, .char1 = 0, .char2 = 0, .char3 = 0, .dt = 0.016, .viewportW = viewportW, .viewportH = viewportH };
 }
 
 LayoutState EmptyLayout()
 {
-    return LayoutState{ .panelRect = types::MakeRect(0.0, 0.0, 0.0, 0.0), .cursorX = 0.0, .cursorY = 0.0, .lastItemX = 0.0, .lastItemY = 0.0, .lastItemW = 0.0, .lastItemH = 0.0, .contentWidth = 0.0, .indent = 0.0, .colCount = 1, .colIndex = 0, .colStartY = 0.0, .colMaxY = 0.0, .flags = 0 };
+    return LayoutState{ .panelRect = types::MakeRect(0.0, 0.0, 0.0, 0.0), .cursorX = 0.0, .cursorY = 0.0, .lastItemX = 0.0, .lastItemY = 0.0, .lastItemW = 0.0, .lastItemH = 0.0, .contentWidth = 0.0, .contentStartY = 0.0, .scrollOffset = 0.0, .indent = 0.0, .colCount = 1, .colIndex = 0, .colStartY = 0.0, .colMaxY = 0.0, .flags = 0 };
 }
 
 export GuiContext NewContext() needs(Ffi)
 {
-    return GuiContext{ .style = style::DefaultDarkStyle(), .input = EmptyInput(800.0, 600.0), .layout = EmptyLayout(), .draw = draw::AllocDrawList(), .hotId = 0, .activeId = 0, .focusId = 0, .idSeed = 0, .frameCount = 0 };
+    GuiContext c;
+    c.style = style::DefaultDarkStyle();
+    c.input = EmptyInput(800.0, 600.0);
+    c.layout = EmptyLayout();
+    c.draw = draw::AllocDrawList();
+    c.hotId = 0;
+    c.activeId = 0;
+    c.focusId = 0;
+    c.idSeed = 0;
+    c.frameCount = 0;
+    c.tooltipLen = 0;
+    return c;
 }
 
 export void GuiContext::Free(&self) needs(Ffi)
@@ -117,14 +169,56 @@ export void GuiContext::BeginFrame(&self, InputState inp) needs(Ffi)
     draw::Clear(self.draw);
     self.hotId = 0;
     self.idSeed = 0;
+    self.tooltipLen = 0;
     self.layout = EmptyLayout();
     self.frameCount = self.frameCount + 1;
     RectF full = types::MakeRect(0.0, 0.0, inp.viewportW, inp.viewportH);
     draw::AddFillRect(self.draw, full, self.style.bgCanvas);
 }
 
-export void GuiContext::EndFrame(&self)
+/// Queues a deferred overlay tooltip drawn on top of all panels in EndFrame.
+export void GuiContext::SetTooltip(&self, str text)
 {
+    u64 n = text.len;
+    if (n > 127)
+    {
+        n = 127;
+    }
+    for (i in 0..<n)
+    {
+        self.tooltipBuf[i] = text[i];
+    }
+    self.tooltipLen = n;
+}
+
+void DrawDeferredTooltip(GuiContext& c) needs(Ffi)
+{
+    if (c.tooltipLen == 0) return;
+    f32 w = ((f32)c.tooltipLen * 7.5) + 20.0;
+    f32 h = 28.0;
+    f32 x = c.input.mouseX + 14.0;
+    f32 y = c.input.mouseY + 18.0;
+    if ((x + w) > (c.input.viewportW - 8.0))
+    {
+        x = (c.input.viewportW - w) - 8.0;
+    }
+    if ((y + h) > (c.input.viewportH - 8.0))
+    {
+        y = (c.input.mouseY - h) - 8.0;
+    }
+    RectF tipR = types::MakeRect(types::MaxF32(8.0, x), types::MaxF32(8.0, y), w, h);
+    draw::AddFillRoundedRect(c.draw, tipR, 5.0, c.style.bgPanel);
+    draw::AddStrokeRoundedRect(c.draw, tipR, 5.0, c.style.borderHairline, 1.0);
+    unsafe
+    {
+        str tipStr = mem::Str((u8*)c.tooltipBuf, c.tooltipLen);
+        draw::AddText(c.draw, tipR, tipStr, c.style.textPrimary, draw::kAlignCenter, false);
+    }
+}
+
+export void GuiContext::EndFrame(&self) needs(Ffi)
+{
+    DrawDeferredTooltip(&self);
     if (!self.LeftDown())
     {
         self.activeId = 0;
@@ -148,8 +242,26 @@ export u64 GuiContext::NextId(&self, str label)
     return types::HashId(self.idSeed, label);
 }
 
+bool GuiContext::MouseInPanel(&self)
+{
+    f32 px = self.layout.panelRect.x;
+    f32 py = self.layout.panelRect.y;
+    f32 pw = self.layout.panelRect.w;
+    f32 ph = self.layout.panelRect.h;
+    bool inX = (self.input.mouseX >= px) && (self.input.mouseX < (px + pw));
+    bool inY = (self.input.mouseY >= py) && (self.input.mouseY < (py + ph));
+    return inX && inY;
+}
+
 export bool GuiContext::IsHovered(&self, RectF r)
 {
+    if ((self.layout.flags & kLayoutInPanel) != 0)
+    {
+        if (!self.MouseInPanel())
+        {
+            return false;
+        }
+    }
     return types::RectContainsXY(r, self.input.mouseX, self.input.mouseY);
 }
 
@@ -158,7 +270,6 @@ export bool GuiContext::BeginPanel(&self, str title, RectF bounds) needs(Ffi)
 {
     draw::AddFillRoundedRect(self.draw, bounds, self.style.panelRadius, self.style.bgPanel);
     draw::AddStrokeRoundedRect(self.draw, bounds, self.style.panelRadius, self.style.borderHairline, 1.0);
-    draw::PushClipRect(self.draw, bounds);
     f32 pad = self.style.panelPadding;
     f32 topY = bounds.y + pad;
     if (title.len > 0)
@@ -169,13 +280,48 @@ export bool GuiContext::BeginPanel(&self, str title, RectF bounds) needs(Ffi)
         draw::AddLine(self.draw, bounds.x + pad, sepY, bounds.Right() - pad, sepY, self.style.borderHairline, 1.0);
         topY = sepY + 10.0;
     }
+    RectF bodyClip = types::MakeRect(bounds.x, topY - 2.0, bounds.w, (bounds.Bottom() - topY) + 2.0);
+    draw::PushClipRect(self.draw, bodyClip);
     self.layout = EmptyLayout();
-    self.layout.panelRect = bounds;
+    self.layout.panelRect = bodyClip;
     self.layout.cursorX = bounds.x + pad;
     self.layout.cursorY = topY;
+    self.layout.contentStartY = topY;
     self.layout.contentWidth = bounds.w - (pad * 2.0);
     self.layout.flags = kLayoutInPanel;
     return true;
+}
+
+/// Starts a clipped scrollable panel with mouse-wheel scrolling and overlay scrollbar.
+export bool GuiContext::BeginScrollPanel(&self, str title, RectF bounds, f32& scrollY, f32 contentHeight) needs(Ffi)
+{
+    bool _ok = self.BeginPanel(title, bounds);
+    f32 viewH = self.layout.panelRect.h - self.style.panelPadding;
+    f32 maxScroll = types::MaxF32(0.0, contentHeight - viewH);
+    if (self.MouseInPanel() && self.input.wheelDelta != 0.0)
+    {
+        scrollY = scrollY - (self.input.wheelDelta * 36.0);
+    }
+    scrollY = types::ClampF32(scrollY, 0.0, maxScroll);
+    self.layout.scrollOffset = scrollY;
+    self.layout.cursorY = self.layout.contentStartY - scrollY;
+    if (maxScroll > 0.5)
+    {
+        self.layout.contentWidth = self.layout.contentWidth - 10.0;
+        f32 trackH = viewH;
+        f32 thumbH = types::MaxF32(24.0, trackH * (viewH / contentHeight));
+        f32 frac = scrollY / maxScroll;
+        f32 thumbY = self.layout.contentStartY + (frac * (trackH - thumbH));
+        RectF thumbR = types::MakeRect(bounds.Right() - 8.0, thumbY, 4.0, thumbH);
+        draw::AddFillRoundedRect(self.draw, thumbR, 2.0, types::WithAlpha(self.style.textMuted, 120));
+    }
+    return true;
+}
+
+/// Returns total height emitted inside the current panel (for feeding back to BeginScrollPanel).
+export f32 GuiContext::PanelContentHeight(&self)
+{
+    return types::MaxF32(0.0, (self.layout.colMaxY + self.layout.scrollOffset) - self.layout.contentStartY);
 }
 
 export void GuiContext::EndPanel(&self) needs(Ffi)
@@ -294,13 +440,18 @@ export void GuiContext::EndColumns(&self)
     self.layout.cursorY = self.layout.colMaxY;
 }
 
-test "GuiContext layout flow, SameLine, and 2-column split"
+test "GuiContext layout flow, SameLine, scroll wheel, tooltip, and 2-column split"
 {
     GuiContext c = NewContext();
     defer c.Free();
-    c.BeginFrame(EmptyInput(800.0, 600.0));
-    bool open = c.BeginPanel("Settings", types::MakeRect(20.0, 20.0, 400.0, 300.0));
-    expect (open);
+    InputState inp = EmptyInput(800.0, 600.0);
+    inp.mouseX = 100.0;
+    inp.mouseY = 120.0;
+    inp.wheelDelta = -1.0;
+    f32 scrollY = 0.0;
+    c.BeginFrame(inp);
+    bool open = c.BeginScrollPanel("Settings", types::MakeRect(20.0, 20.0, 400.0, 200.0), &scrollY, 500.0);
+    expect (open && scrollY == 36.0);
     RectF r0 = c.NextItemRect(100.0, 32.0);
     c.SameLine();
     RectF r1 = c.NextItemRect(100.0, 32.0);
@@ -311,7 +462,9 @@ test "GuiContext layout flow, SameLine, and 2-column split"
     RectF right = c.NextItemRect(0.0, 32.0);
     c.EndColumns();
     expect (left.y == right.y && right.x > left.Right());
+    c.SetTooltip("Quick tip");
+    expect (c.PanelContentHeight() > 60.0);
     c.EndPanel();
     c.EndFrame();
-    expect (c.frameCount == 1 && draw::CmdCount(c.draw) >= 4);
+    expect (c.frameCount == 1 && draw::CmdCount(c.draw) >= 7);
 }
