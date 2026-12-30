@@ -26,6 +26,16 @@ export const u32 kKeyTab = 8;
 
 export const u32 kKeyDelete = 16;
 
+export const u32 kWinNone = 0;
+
+export const u32 kWinNoBorder = 1;
+
+export const u32 kWinNoTitlebar = 2;
+
+export const u32 kWinNoMove = 4;
+
+export const u32 kWinFrosted = 8;
+
 const u32 kLayoutInPanel = 1;
 
 const u32 kLayoutSameLine = 2;
@@ -40,6 +50,7 @@ export struct InputState
     f32 wheelDelta;
     u32 buttons;
     u32 keysPressed;
+    i32 lastVkPressed;
     u32 charCount;
     u32 char0;
     u32 char1;
@@ -136,7 +147,7 @@ export u32 GuiContext::TypedChar(&self, u32 index)
 
 export InputState EmptyInput(f32 viewportW, f32 viewportH)
 {
-    return InputState{ .mouseX = -10000.0, .mouseY = -10000.0, .prevMouseX = -10000.0, .prevMouseY = -10000.0, .wheelDelta = 0.0, .buttons = 0, .keysPressed = 0, .charCount = 0, .char0 = 0, .char1 = 0, .char2 = 0, .char3 = 0, .dt = 0.016, .viewportW = viewportW, .viewportH = viewportH };
+    return InputState{ .mouseX = -10000.0, .mouseY = -10000.0, .prevMouseX = -10000.0, .prevMouseY = -10000.0, .wheelDelta = 0.0, .buttons = 0, .keysPressed = 0, .lastVkPressed = 0, .charCount = 0, .char0 = 0, .char1 = 0, .char2 = 0, .char3 = 0, .dt = 0.016, .viewportW = viewportW, .viewportH = viewportH };
 }
 
 LayoutState EmptyLayout()
@@ -330,12 +341,13 @@ export f32 GuiContext::PanelContentHeight(&self)
     return types::MaxF32(0.0, (self.layout.colMaxY + self.layout.scrollOffset) - self.layout.contentStartY);
 }
 
-/// Starts a floating draggable window with frosted-glass blur support.
-export bool GuiContext::BeginWindow(&self, str title, f32& posX, f32& posY, f32 w, f32 h, bool frosted) needs(Ffi)
+/// Starts a floating window with zgui-style window flags (`kWinNoBorder`, `kWinNoTitlebar`, `kWinNoMove`, `kWinFrosted`).
+export bool GuiContext::BeginWindowEx(&self, str title, f32& posX, f32& posY, f32 w, f32 h, u32 winFlags) needs(Ffi)
 {
     u64 dragId = self.NextId(title);
+    bool canMove = (winFlags & kWinNoMove) == 0;
     RectF titleBar = types::MakeRect(posX, posY, w, 36.0);
-    if (self.openPopupId == 0 && types::RectContainsXY(titleBar, self.input.mouseX, self.input.mouseY))
+    if (canMove && self.openPopupId == 0 && types::RectContainsXY(titleBar, self.input.mouseX, self.input.mouseY))
     {
         self.hotId = dragId;
         if (self.LeftPressed())
@@ -345,17 +357,33 @@ export bool GuiContext::BeginWindow(&self, str title, f32& posX, f32& posY, f32 
             self.dragOffY = self.input.mouseY - posY;
         }
     }
-    if (self.activeId == dragId && self.LeftDown())
+    if (canMove && self.activeId == dragId && self.LeftDown())
     {
         posX = types::ClampF32(self.input.mouseX - self.dragOffX, 0.0, types::MaxF32(0.0, self.input.viewportW - w));
         posY = types::ClampF32(self.input.mouseY - self.dragOffY, 0.0, types::MaxF32(0.0, self.input.viewportH - 36.0));
     }
     RectF bounds = types::MakeRect(posX, posY, w, h);
-    if (frosted)
+    if ((winFlags & kWinFrosted) != 0)
     {
         draw::AddBlurRect(self.draw, bounds, self.style.panelRadius, 8.0, types::WithAlpha(self.style.bgPanel, 215));
     }
-    return self.BeginPanel(title, bounds);
+    str shownTitle = title;
+    if ((winFlags & kWinNoTitlebar) != 0)
+    {
+        shownTitle = "";
+    }
+    return self.BeginPanel(shownTitle, bounds);
+}
+
+/// Starts a floating draggable window with optional frosted-glass blur.
+export bool GuiContext::BeginWindow(&self, str title, f32& posX, f32& posY, f32 w, f32 h, bool frosted) needs(Ffi)
+{
+    u32 wf = kWinNone;
+    if (frosted)
+    {
+        wf = kWinFrosted;
+    }
+    return self.BeginWindowEx(title, &posX, &posY, w, h, wf);
 }
 
 /// Opens a popup identified by `id` (closes automatically on Escape or outside click).

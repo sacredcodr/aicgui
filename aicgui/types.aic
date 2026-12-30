@@ -152,6 +152,16 @@ export i32 ClampI32(i32 v, i32 lo, i32 hi)
     return v;
 }
 
+/// Returns the visible prefix before '#' (zgui/ImGui style `"Apply#row1"` -> `"Apply"`).
+export u64 DisplayLabelLen(str label)
+{
+    for (i in 0..<label.len)
+    {
+        if (label[i] == 35) return i;
+    }
+    return label.len;
+}
+
 /// FNV-1a 64-bit widget ID hash with optional parent seed.
 @overflow(wrap)
 export u64 HashId(u64 seed, str label)
@@ -184,7 +194,8 @@ test "Rect hit test, inset, intersect, packed Color, and HashId"
     expect (c == 0xFF123456);
     expect (ToColorRef(c) == 0x00563412);
     expect (ColorA(WithAlpha(c, 128)) == 128);
-    u64 idA = HashId(0, "Apply");
-    u64 idB = HashId(0, "Cancel");
+    u64 idA = HashId(0, "Apply#1");
+    u64 idB = HashId(0, "Apply#2");
     expect (idA != 0 && idB != 0 && idA != idB);
+    expect (DisplayLabelLen("Apply#1") == 5 && DisplayLabelLen("Plain") == 5);
 }

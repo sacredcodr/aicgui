@@ -14,6 +14,7 @@ struct DllMenuState
     f32 winY;
     f32 fov;
     i32 fpsCap;
+    i32 toggleKey;
     u32 flags;
 };
 
@@ -48,7 +49,7 @@ export bool AicGui_Init(u8* d3dDevice, u8* d3dContext) needs(Ffi)
         }
         g_gui[0] = ctx::NewContext();
         g_input[0] = ctx::EmptyInput(1280.0, 720.0);
-        g_state[0] = DllMenuState{ .winX = 48.0, .winY = 48.0, .fov = 103.0, .fpsCap = 240, .flags = 1 };
+        g_state[0] = DllMenuState{ .winX = 48.0, .winY = 48.0, .fov = 103.0, .fpsCap = 240, .toggleKey = 0x2D, .flags = 1 };
     }
     return true;
 }
@@ -99,6 +100,7 @@ void BuildOverlayUi(GuiContext& c, DllMenuState& st) needs(Ffi)
     }
     bool _f = widgets::SliderF32(&c, "Field of View", &st.fov, 60.0, 120.0);
     bool _c = widgets::SliderI32(&c, "FPS Limit", &st.fpsCap, 60, 500);
+    bool _k = widgets::KeyBind(&c, "Menu Key", &st.toggleKey);
     widgets::Separator(&c);
     bool _b = widgets::AccentButton(&c, "Save Preset", 120.0);
     c.EndPanel();

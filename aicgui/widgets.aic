@@ -646,6 +646,154 @@ export void PlotBars(GuiContext& c, str label, f32[] samples, f32 maxVal, f32 he
     draw::PopClipRect(c.draw);
 }
 
+u64 WriteTag3(u8 a, u8 b, u8 c, u8[]& out)
+{
+    out[0] = a;
+    out[1] = b;
+    out[2] = c;
+    return 3;
+}
+
+u64 FormatVkName(i32 vk, u8[]& out)
+{
+    if (out.len < 8) return 0;
+    if (vk <= 0)
+    {
+        out[0] = 45;
+        return 1;
+    }
+    if ((vk >= 65 && vk <= 90) || (vk >= 48 && vk <= 57))
+    {
+        out[0] = (u8)vk;
+        return 1;
+    }
+    if (vk >= 0x70 && vk <= 0x7B)
+    {
+        u8[16] nb;
+        u64 n = FormatI32((vk - 0x70) + 1, &nb);
+        out[0] = 70;
+        for (i in 0..<n)
+        {
+            out[i + 1] = nb[i];
+        }
+        return n + 1;
+    }
+    if (vk == 0x2D) return WriteTag3(73, 78, 83, out);
+    if (vk == 0x10) return WriteTag3(83, 72, 70, out);
+    if (vk == 0x20) return WriteTag3(83, 80, 67, out);
+    return FormatI32(vk, out);
+}
+
+void DrawKeyBindCap(GuiContext& c, RectF r, str label, i32 vkCode, bool armed) needs(Ffi)
+{
+    RectF lblR = types::MakeRect(r.x + 6.0, r.y, r.w - 86.0, r.h);
+    draw::AddLabelText(c.draw, lblR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    RectF capR = types::MakeRect((r.Right() - 72.0) - 2.0, r.y + 4.0, 72.0, r.h - 8.0);
+    u32 border = c.style.borderHairline;
+    if (armed)
+    {
+        border = c.style.accent;
+    }
+    draw::AddFillRoundedRect(c.draw, capR, 4.0, c.style.bgControl);
+    draw::AddStrokeRoundedRect(c.draw, capR, 4.0, border, 1.0);
+    if (armed)
+    {
+        draw::AddText(c.draw, capR, "...", c.style.accent, draw::kAlignCenter, true);
+        return;
+    }
+    u8[16] kbuf;
+    u64 kn = FormatVkName(vkCode, &kbuf);
+    unsafe
+    {
+        draw::AddText(c.draw, capR, mem::Str((u8*)kbuf, kn), c.style.textPrimary, draw::kAlignCenter, false);
+    }
+}
+
+/// zgui-inspired inline keybind widget (click to arm, press any key to bind, Escape to clear).
+export bool KeyBind(GuiContext& c, str label, i32& vkCode) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    bool changed = false;
+    if (clicked)
+    {
+        c.focusId = id;
+    }
+    bool armed = c.focusId == id;
+    if (armed && c.input.lastVkPressed != 0)
+    {
+        if (c.input.lastVkPressed == 0x1B)
+        {
+            vkCode = 0;
+        }
+        else
+        {
+            vkCode = c.input.lastVkPressed;
+        }
+        c.focusId = 0;
+        armed = false;
+        changed = true;
+    }
+    DrawKeyBindCap(&c, r, label, vkCode, armed);
+    return changed;
+}
+
+/// zgui-style toggle button (stays accented when `value` is true).
+export bool ToggleButton(GuiContext& c, str label, bool& value, f32 width) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(width, c.style.rowHeight);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    if (clicked)
+    {
+        value = !value;
+    }
+    u32 bg = c.style.bgControl;
+    u32 fg = c.style.textPrimary;
+    if (value)
+    {
+        bg = c.style.accent;
+        fg = c.style.textOnAccent;
+    }
+    else
+    if (hovered)
+    {
+        bg = c.style.bgControlHover;
+    }
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, bg);
+    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
+    draw::AddLabelText(c.draw, r, label, fg, draw::kAlignCenter, value);
+    return clicked;
+}
+
+/// zgui-style clickable text link.
+export bool ClickableText(GuiContext& c, str label) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, 22.0);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    u32 col = c.style.textMuted;
+    if (hovered)
+    {
+        col = c.style.accent;
+    }
+    draw::AddLabelText(c.draw, r, label, col, draw::kAlignLeft, false);
+    return clicked;
+}
+
+/// Explicit layout spacer (zgui `dummy()`).
+export void Dummy(GuiContext& c, f32 w, f32 h)
+{
+    RectF _r = c.NextItemRect(w, h);
+}
+
 test "Toggle flips value on mouse press + release"
 {
     GuiContext c = ctx::NewContext();

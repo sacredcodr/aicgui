@@ -126,6 +126,8 @@ global i64 g_wheelTicks = 0;
 
 global i64 g_keysPressed = 0;
 
+global i64 g_lastVkPressed = 0;
+
 global i64 g_charCount = 0;
 
 global i64 g_char0 = 0;
@@ -207,6 +209,7 @@ void PushTypedChar(i64 ch)
 
 void HandleKeyDown(u64 wp)
 {
+    atomic::Store(&g_lastVkPressed, (i64)wp);
     u32 bit = 0;
     if (wp == kVkBack)
     {
@@ -228,8 +231,10 @@ void HandleKeyDown(u64 wp)
     {
         bit = ctx::kKeyDelete;
     }
-    if (bit == 0) return;
-    atomic::Store(&g_keysPressed, atomic::Load(&g_keysPressed) | (i64)bit);
+    if (bit != 0)
+    {
+        atomic::Store(&g_keysPressed, atomic::Load(&g_keysPressed) | (i64)bit);
+    }
     atomic::Store(&g_dirty, 1);
 }
 
@@ -845,6 +850,7 @@ void ResetGlobals()
     atomic::Store(&g_rbtnReleased, 0);
     atomic::Store(&g_wheelTicks, 0);
     atomic::Store(&g_keysPressed, 0);
+    atomic::Store(&g_lastVkPressed, 0);
     atomic::Store(&g_charCount, 0);
     atomic::Store(&g_trackingLeave, 0);
     atomic::Store(&g_inPaint, 0);
@@ -942,6 +948,8 @@ export void SnapshotInput(u8* hwnd, InputState& state, f32 dt) needs(Ffi)
     state.buttons = ConsumeMouseButtons();
     state.keysPressed = (u32)atomic::Load(&g_keysPressed);
     atomic::Store(&g_keysPressed, 0);
+    state.lastVkPressed = (i32)atomic::Load(&g_lastVkPressed);
+    atomic::Store(&g_lastVkPressed, 0);
     state.charCount = (u32)atomic::Load(&g_charCount);
     state.char0 = (u32)atomic::Load(&g_char0);
     state.char1 = (u32)atomic::Load(&g_char1);

@@ -252,6 +252,18 @@ export void AddText(DrawList* dl, RectF bounds, str text, u32 color, u8 align, b
     bool _ok = PushCmd(dl, c);
 }
 
+/// Adds text while stripping any zgui/ImGui `#hidden_id` suffix from the displayed label.
+export void AddLabelText(DrawList* dl, RectF bounds, str label, u32 color, u8 align, bool bold) needs(Ffi)
+{
+    u64 visLen = types::DisplayLabelLen(label);
+    if (visLen == 0) return;
+    unsafe
+    {
+        str vis = mem::Str((u8*)label, visLen);
+        AddText(dl, bounds, vis, color, align, bold);
+    }
+}
+
 export void PushClipRect(DrawList* dl, RectF r) needs(Ffi)
 {
     DrawCmd c = { .kind = kDrawClipPush, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = 0.0, .color = 0, .color2 = 0, .textOffset = 0, .textLen = 0 };
@@ -262,6 +274,73 @@ export void PopClipRect(DrawList* dl) needs(Ffi)
 {
     DrawCmd c = { .kind = kDrawClipPop, .align = 0, .flags = 0, .x = 0.0, .y = 0.0, .w = 0.0, .h = 0.0, .radius = 0.0, .thickness = 0.0, .color = 0, .color2 = 0, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
+}
+
+/// Universal backend callback table (zgui-style: wire any DX9/DX11/DX12/GL/Vulkan renderer).
+export struct RenderHooks
+{
+    u8* drawFillRect;
+    u8* drawStrokeRect;
+    u8* drawLine;
+    u8* drawText;
+};
+
+bool DispatchOneHook(DrawCmd c, u8* textBase, RenderHooks hooks) needs(Ffi)
+{
+    if ((c.kind == kDrawFillRect || c.kind == kDrawFillRoundedRect || c.kind == kDrawBlurRect || c.kind == kDrawGradientRect) && hooks.drawFillRect != (u8*)0)
+    {
+        unsafe
+        {
+            auto fnFill = (fn(f32, f32, f32, f32, u32) -> void)hooks.drawFillRect;
+            fnFill(c.x, c.y, c.w, c.h, c.color);
+        }
+        return true;
+    }
+    if ((c.kind == kDrawStrokeRect || c.kind == kDrawStrokeRoundedRect) && hooks.drawStrokeRect != (u8*)0)
+    {
+        unsafe
+        {
+            auto fnStroke = (fn(f32, f32, f32, f32, u32) -> void)hooks.drawStrokeRect;
+            fnStroke(c.x, c.y, c.w, c.h, c.color);
+        }
+        return true;
+    }
+    if (c.kind == kDrawLine && hooks.drawLine != (u8*)0)
+    {
+        unsafe
+        {
+            auto fnLine = (fn(f32, f32, f32, f32, u32) -> void)hooks.drawLine;
+            fnLine(c.x, c.y, c.w, c.h, c.color);
+        }
+        return true;
+    }
+    if (c.kind == kDrawText && hooks.drawText != (u8*)0 && textBase != (u8*)0)
+    {
+        unsafe
+        {
+            auto fnTxt = (fn(f32, f32, u8*, u32, u32) -> void)hooks.drawText;
+            fnTxt(c.x, c.y, textBase + (u64)c.textOffset, c.textLen, c.color);
+        }
+        return true;
+    }
+    return false;
+}
+
+/// Dispatches all commands in `dl` through caller-supplied universal RenderHooks callbacks.
+export u64 DispatchHooks(DrawList* dl, RenderHooks hooks) needs(Ffi)
+{
+    if (dl == (DrawList*)0) return 0;
+    u64 dispatched = 0;
+    u64 count = CmdCount(dl);
+    u8* textBase = TextDataPtr(dl);
+    for (i in 0..<count)
+    {
+        if (DispatchOneHook(GetCmd(dl, i), textBase, hooks))
+        {
+            dispatched = dispatched + 1;
+        }
+    }
+    return dispatched;
 }
 
 test "DrawList emits commands, interns text, and reuses buffers on Clear"

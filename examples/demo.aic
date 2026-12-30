@@ -28,6 +28,7 @@ struct DemoState
     i32 aaMode;
     i32 windowMode;
     i32 accentIdx;
+    i32 menuKey;
     u32 options;
     f32 renderScale;
     f32 fov;
@@ -77,6 +78,7 @@ DemoState DefaultDemoState()
     st.aaMode = 2;
     st.windowMode = 0;
     st.accentIdx = 0;
+    st.menuKey = 0x2D;
     st.options = ((kOptDarkTheme | kOptVsync) | kOptLowLatency) | kOptRawInput;
     st.renderScale = 100.0;
     st.fov = 103.0;
@@ -357,9 +359,10 @@ void DrawDisplayPage(GuiContext& c, DemoState& st) needs(Ffi)
 
 void DrawInputScrollPage(GuiContext& c, DemoState& st) needs(Ffi)
 {
-    widgets::SectionHeader(&c, "Text Input");
+    widgets::SectionHeader(&c, "Text Input & Hotkeys");
     bool _p = widgets::InputText(&c, "Profile Name", &st.profileBuf, &st.profileLen);
     bool _h = widgets::InputText(&c, "Server Host", &st.hostBuf, &st.hostLen);
+    bool _k = widgets::KeyBind(&c, "Menu Toggle Key", &st.menuKey);
     widgets::Separator(&c);
     widgets::SectionHeader(&c, "Scrollable List");
     for (i in 0..<14)
