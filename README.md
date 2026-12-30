@@ -54,3 +54,7 @@ aic build examples/demo.aic -o build/aicgui_demo.exe --subsystem=windows --opt=2
 ```powershell
 aic build examples/menu_dll.aic -o build/aicgui_menu.dll --dll --opt=2
 ```
+
+## Engineering Standards
+
+See [docs/CODING_STANDARDS.md](docs/CODING_STANDARDS.md) for the repository's concrete **Good vs. Slop** rules, `aic` prover workflow, Win32/D3D11 lifecycle invariants, and performance benchmark methodology.

@@ -100,13 +100,38 @@ struct GlyphInstance
     u32 _p2;
 };
 
-/// 16-byte GPU constant buffer (viewport dimensions + blur strength).
+/// 16-byte GPU constant buffer (viewport dimensions + blur strength + batch base instance).
 struct GpuConstants
 {
     f32 viewportW;
     f32 viewportH;
     f32 blurStrength;
-    f32 _pad;
+    u32 baseInst;
+};
+
+/// Contiguous Z-ordered GPU draw batch (0 = SDF, 1 = ClearType glyphs).
+struct DrawBatch
+{
+    u32 kind;
+    u32 start;
+    u32 count;
+};
+
+/// Saved host D3D11 pipeline state for non-destructive DLL overlay rendering.
+struct D3D11StateBackup
+{
+    u8* rtv;
+    u8* dsv;
+    u8* blendState;
+    u8* inputLayout;
+    u8* vs;
+    u8* ps;
+    u8* gs;
+    u32 topology;
+    u32 sampleMask;
+    u32 numViewports;
+    f32[4] blendFactor;
+    Viewport vp0;
 };
 
 struct SrvBufDesc
@@ -348,11 +373,11 @@ bool CompileShaderPair(u8* dev, str vsSrc, str psSrc, u8*& outVs, u8*& outPs) ne
 
 bool CompileAllShaders(u8* dev, D3D11Renderer& r) needs(Ffi)
 {
-    str sdfVs = "struct Inst {{ float4 rect; float4 clip; float4 param; uint c1; uint c2; uint2 pad; }}; StructuredBuffer<Inst> gInst : register(t0); cbuffer CB : register(b0) {{ float2 gVp; float gBlur; float gPad; }}; struct VSOut {{ float4 pos : SV_Position; float2 px : TEXCOORD0; nointerpolation uint iid : TEXCOORD1; }}; VSOut main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {{ Inst ins = gInst[iid]; float2 uv = float2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0); float2 p = ins.rect.xy + uv * ins.rect.zw; float2 ndc = float2((p.x / gVp.x) * 2.0 - 1.0, 1.0 - (p.y / gVp.y) * 2.0); VSOut o; o.pos = float4(ndc, 0.0, 1.0); o.px = p; o.iid = iid; return o; }}";
+    str sdfVs = "struct Inst {{ float4 rect; float4 clip; float4 param; uint c1; uint c2; uint2 pad; }}; StructuredBuffer<Inst> gInst : register(t0); cbuffer CB : register(b0) {{ float2 gVp; float gBlur; uint gBase; }}; struct VSOut {{ float4 pos : SV_Position; float2 px : TEXCOORD0; nointerpolation uint iid : TEXCOORD1; }}; VSOut main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {{ uint idx = iid + gBase; Inst ins = gInst[idx]; float2 uv = float2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0); float2 p = ins.rect.xy + uv * ins.rect.zw; float2 ndc = float2((p.x / gVp.x) * 2.0 - 1.0, 1.0 - (p.y / gVp.y) * 2.0); VSOut o; o.pos = float4(ndc, 0.0, 1.0); o.px = p; o.iid = idx; return o; }}";
     str sdfPs = "struct Inst {{ float4 rect; float4 clip; float4 param; uint c1; uint c2; uint2 pad; }}; StructuredBuffer<Inst> gInst : register(t0); struct VSOut {{ float4 pos : SV_Position; float2 px : TEXCOORD0; nointerpolation uint iid : TEXCOORD1; }}; float4 Unpack(uint c) {{ return float4(((c >> 16) & 255) / 255.0, ((c >> 8) & 255) / 255.0, (c & 255) / 255.0, ((c >> 24) & 255) / 255.0); }} float4 main(VSOut i) : SV_Target {{ Inst ins = gInst[i.iid]; if (i.px.x < ins.clip.x || i.px.y < ins.clip.y || i.px.x > ins.clip.z || i.px.y > ins.clip.w) discard; float2 halfSz = ins.rect.zw * 0.5; float2 rel = abs(i.px - (ins.rect.xy + halfSz)) - (halfSz - ins.param.x); float d = length(max(rel, 0.0)) + min(max(rel.x, rel.y), 0.0) - ins.param.x; float cov = saturate(0.5 - d); if (ins.param.z > 1.5 && ins.param.z < 2.5) {{ cov = saturate(0.5 - abs(d + ins.param.y * 0.5) + ins.param.y * 0.5); }} float t = saturate((i.px.y - ins.rect.y) / max(ins.rect.w, 1.0)); float4 col = lerp(Unpack(ins.c1), Unpack(ins.c2), t); return float4(col.rgb, col.a * cov); }}";
     str blurVs = "struct VSOut {{ float4 pos : SV_Position; float2 uv : TEXCOORD0; }}; VSOut main(uint vid : SV_VertexID) {{ float2 uv = float2((vid << 1) & 2, vid & 2); VSOut o; o.uv = uv; o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0); return o; }}";
-    str blurPs = "Texture2D gSrc : register(t0); SamplerState gSamp : register(s0); cbuffer CB : register(b0) {{ float2 gVp; float gBlur; float gPad; }}; struct VSOut {{ float4 pos : SV_Position; float2 uv : TEXCOORD0; }}; float4 main(VSOut i) : SV_Target {{ float2 off = (1.0 / max(gVp, 1.0)) * max(gBlur, 1.0); float4 c = gSrc.Sample(gSamp, i.uv) * 4.0; c += gSrc.Sample(gSamp, i.uv + float2(-off.x, -off.y)); c += gSrc.Sample(gSamp, i.uv + float2(off.x, -off.y)); c += gSrc.Sample(gSamp, i.uv + float2(-off.x, off.y)); c += gSrc.Sample(gSamp, i.uv + float2(off.x, off.y)); return c / 8.0; }}";
-    str txtVs = "struct G {{ float4 rect; float4 uv; float4 clip; uint col; uint3 pad; }}; StructuredBuffer<G> gGlyphs : register(t0); cbuffer CB : register(b0) {{ float2 gVp; float gBlur; float gPad; }}; struct VSOut {{ float4 pos : SV_Position; float2 px : TEXCOORD0; float2 uv : TEXCOORD1; nointerpolation uint iid : TEXCOORD2; }}; VSOut main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {{ G g = gGlyphs[iid]; float2 q = float2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0); float2 p = g.rect.xy + q * g.rect.zw; float2 ndc = float2((p.x / gVp.x) * 2.0 - 1.0, 1.0 - (p.y / gVp.y) * 2.0); VSOut o; o.pos = float4(ndc, 0.0, 1.0); o.px = p; o.uv = lerp(g.uv.xy, g.uv.zw, q); o.iid = iid; return o; }}";
+    str blurPs = "Texture2D gSrc : register(t0); SamplerState gSamp : register(s0); cbuffer CB : register(b0) {{ float2 gVp; float gBlur; uint gBase; }}; struct VSOut {{ float4 pos : SV_Position; float2 uv : TEXCOORD0; }}; float4 main(VSOut i) : SV_Target {{ float2 off = (1.0 / max(gVp, 1.0)) * max(gBlur, 1.0); float4 c = gSrc.Sample(gSamp, i.uv) * 4.0; c += gSrc.Sample(gSamp, i.uv + float2(-off.x, -off.y)); c += gSrc.Sample(gSamp, i.uv + float2(off.x, -off.y)); c += gSrc.Sample(gSamp, i.uv + float2(-off.x, off.y)); c += gSrc.Sample(gSamp, i.uv + float2(off.x, off.y)); return c / 8.0; }}";
+    str txtVs = "struct G {{ float4 rect; float4 uv; float4 clip; uint col; uint3 pad; }}; StructuredBuffer<G> gGlyphs : register(t0); cbuffer CB : register(b0) {{ float2 gVp; float gBlur; uint gBase; }}; struct VSOut {{ float4 pos : SV_Position; float2 px : TEXCOORD0; float2 uv : TEXCOORD1; nointerpolation uint iid : TEXCOORD2; }}; VSOut main(uint vid : SV_VertexID, uint iid : SV_InstanceID) {{ uint idx = iid + gBase; G g = gGlyphs[idx]; float2 q = float2((vid == 1 || vid == 4 || vid == 5) ? 1.0 : 0.0, (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0); float2 p = g.rect.xy + q * g.rect.zw; float2 ndc = float2((p.x / gVp.x) * 2.0 - 1.0, 1.0 - (p.y / gVp.y) * 2.0); VSOut o; o.pos = float4(ndc, 0.0, 1.0); o.px = p; o.uv = lerp(g.uv.xy, g.uv.zw, q); o.iid = idx; return o; }}";
     str txtPs = "struct G {{ float4 rect; float4 uv; float4 clip; uint col; uint3 pad; }}; StructuredBuffer<G> gGlyphs : register(t0); Texture2D gAtlas : register(t1); SamplerState gSamp : register(s0); struct VSOut {{ float4 pos : SV_Position; float2 px : TEXCOORD0; float2 uv : TEXCOORD1; nointerpolation uint iid : TEXCOORD2; }}; float4 Unpack(uint c) {{ return float4(((c >> 16) & 255) / 255.0, ((c >> 8) & 255) / 255.0, (c & 255) / 255.0, ((c >> 24) & 255) / 255.0); }} float4 main(VSOut i) : SV_Target {{ G g = gGlyphs[i.iid]; if (i.px.x < g.clip.x || i.px.y < g.clip.y || i.px.x > g.clip.z || i.px.y > g.clip.w) discard; float a = gAtlas.Sample(gSamp, i.uv).a; float4 col = Unpack(g.col); return float4(col.rgb, col.a * a); }}";
     if (!CompileShaderPair(dev, sdfVs, sdfPs, &r.sdfVs, &r.sdfPs)) return false;
     if (!CompileShaderPair(dev, blurVs, blurPs, &r.blurVs, &r.blurPs)) return false;
@@ -619,10 +644,47 @@ void EmitTextGlyphs(D3D11Renderer& r, DrawList* dl, DrawCmd cmd, RectF clip, u8*
 }
 
 @overflow(wrap)
-void UploadAll(D3D11Renderer& r, DrawList* dl, f32 viewportW, f32 viewportH, u32& outSdf, u32& outGlyphs) needs(Ffi)
+void RecordBatch(DrawBatch[]& batches, u32& batchCount, u32 kind, u32 start, u32 added)
 {
-    outSdf = 0;
-    outGlyphs = 0;
+    if (added == 0) return;
+    if (batchCount > 0)
+    {
+        u64 last = (u64)(batchCount - 1);
+        if (last < batches.len && batches[last].kind == kind)
+        {
+            batches[last].count = batches[last].count + added;
+            return;
+        }
+    }
+    if ((u64)batchCount < batches.len)
+    {
+        batches[(u64)batchCount] = DrawBatch{ .kind = kind, .start = start, .count = added };
+        batchCount = batchCount + 1;
+    }
+}
+
+@overflow(wrap)
+void ProcessOneBatchCmd(D3D11Renderer& r, DrawList* dl, DrawCmd cmd, RectF clip, u8* sdfData, u8* glyphData, u32& sdfCount, u32& glyphCount, DrawBatch[]& batches, u32& batchCount)
+{
+    if (cmd.kind == draw::kDrawText)
+    {
+        u32 prev = glyphCount;
+        EmitTextGlyphs(&r, dl, cmd, clip, glyphData, &glyphCount);
+        RecordBatch(batches, &batchCount, 1, prev, glyphCount - prev);
+        return;
+    }
+    u32 prev = sdfCount;
+    EmitSdfInstance(cmd, clip, sdfData, r.maxInstances, &sdfCount);
+    RecordBatch(batches, &batchCount, 0, prev, sdfCount - prev);
+}
+
+@overflow(wrap)
+void UploadBatches(D3D11Renderer& r, DrawList* dl, f32 viewportW, f32 viewportH, DrawBatch[]& batches, u32& batchCount, u32& outTotal) needs(Ffi)
+{
+    batchCount = 0;
+    outTotal = 0;
+    u32 sdfCount = 0;
+    u32 glyphCount = 0;
     MappedSubresource sdfMap;
     MappedSubresource glyphMap;
     if (CtxMapDiscard(r.ctx, r.instBuf, &sdfMap) != 0 || sdfMap.pData == (u8*)0) return;
@@ -650,34 +712,92 @@ void UploadAll(D3D11Renderer& r, DrawList* dl, f32 viewportW, f32 viewportH, u32
             depth = depth - 1;
         }
         else
-        if (cmd.kind == draw::kDrawText)
         {
-            EmitTextGlyphs(&r, dl, cmd, clipStack[(u64)depth], glyphMap.pData, &outGlyphs);
-        }
-        else
-        {
-            EmitSdfInstance(cmd, clipStack[(u64)depth], sdfMap.pData, r.maxInstances, &outSdf);
+            ProcessOneBatchCmd(&r, dl, cmd, clipStack[(u64)depth], sdfMap.pData, glyphMap.pData, &sdfCount, &glyphCount, batches, &batchCount);
         }
     }
     CtxUnmap(r.ctx, r.glyphBuf);
     CtxUnmap(r.ctx, r.instBuf);
+    outTotal = sdfCount + glyphCount;
 }
 
-void UpdateConstants(D3D11Renderer& r, f32 viewportW, f32 viewportH, f32 blurStrength) needs(Ffi)
+void SaveD3D11State(u8* ctx, D3D11StateBackup& st) needs(Ffi)
+{
+    unsafe
+    {
+        mem::Zero((u8*)&st, sizeof(D3D11StateBackup));
+        st.numViewports = 1;
+        u8*** vpp = (u8***)ctx;
+        u8** vtbl = vpp[0];
+        auto getRtv = (fn(u8*, u32, u8**, u8**) -> void)vtbl[89];
+        getRtv(ctx, 1, (u8**)&st.rtv, (u8**)&st.dsv);
+        auto getBlend = (fn(u8*, u8**, f32*, u32*) -> void)vtbl[91];
+        getBlend(ctx, (u8**)&st.blendState, (f32*)st.blendFactor, (u32*)&st.sampleMask);
+        auto getIl = (fn(u8*, u8**) -> void)vtbl[78];
+        getIl(ctx, (u8**)&st.inputLayout);
+        auto getTopo = (fn(u8*, u32*) -> void)vtbl[83];
+        getTopo(ctx, (u32*)&st.topology);
+        auto getVs = (fn(u8*, u8**, u8**, u32*) -> void)vtbl[76];
+        getVs(ctx, (u8**)&st.vs, (u8**)0, (u32*)0);
+        auto getPs = (fn(u8*, u8**, u8**, u32*) -> void)vtbl[74];
+        getPs(ctx, (u8**)&st.ps, (u8**)0, (u32*)0);
+        auto getGs = (fn(u8*, u8**, u8**, u32*) -> void)vtbl[82];
+        getGs(ctx, (u8**)&st.gs, (u8**)0, (u32*)0);
+        auto getVp = (fn(u8*, u32*, u8*) -> void)vtbl[95];
+        getVp(ctx, (u32*)&st.numViewports, (u8*)&st.vp0);
+    }
+}
+
+void RestoreD3D11State(u8* ctx, D3D11StateBackup& st) needs(Ffi)
+{
+    unsafe
+    {
+        u8*** vpp = (u8***)ctx;
+        u8** vtbl = vpp[0];
+        auto setRtv = (fn(u8*, u32, u8**, u8*) -> void)vtbl[33];
+        setRtv(ctx, 1, (u8**)&st.rtv, st.dsv);
+        auto setBlend = (fn(u8*, u8*, f32*, u32) -> void)vtbl[35];
+        setBlend(ctx, st.blendState, (f32*)st.blendFactor, st.sampleMask);
+        auto setIl = (fn(u8*, u8*) -> void)vtbl[17];
+        setIl(ctx, st.inputLayout);
+        auto setTopo = (fn(u8*, u32) -> void)vtbl[24];
+        setTopo(ctx, st.topology);
+        auto setVs = (fn(u8*, u8*, u8**, u32) -> void)vtbl[11];
+        setVs(ctx, st.vs, (u8**)0, 0);
+        auto setPs = (fn(u8*, u8*, u8**, u32) -> void)vtbl[9];
+        setPs(ctx, st.ps, (u8**)0, 0);
+        auto setGs = (fn(u8*, u8*, u8**, u32) -> void)vtbl[23];
+        setGs(ctx, st.gs, (u8**)0, 0);
+        if (st.numViewports > 0)
+        {
+            auto setVp = (fn(u8*, u32, u8*) -> void)vtbl[44];
+            setVp(ctx, 1, (u8*)&st.vp0);
+        }
+    }
+    u32 _a = d3d11::ComRelease(st.rtv);
+    u32 _b = d3d11::ComRelease(st.dsv);
+    u32 _c = d3d11::ComRelease(st.blendState);
+    u32 _d = d3d11::ComRelease(st.inputLayout);
+    u32 _e = d3d11::ComRelease(st.vs);
+    u32 _f = d3d11::ComRelease(st.ps);
+    u32 _g = d3d11::ComRelease(st.gs);
+}
+
+void UpdateConstants(D3D11Renderer& r, f32 viewportW, f32 viewportH, f32 blurStrength, u32 baseInst) needs(Ffi)
 {
     MappedSubresource cbMap;
     if (CtxMapDiscard(r.ctx, r.constBuf, &cbMap) != 0 || cbMap.pData == (u8*)0) return;
     unsafe
     {
         GpuConstants* cb = (GpuConstants*)cbMap.pData;
-        cb[0] = GpuConstants{ .viewportW = viewportW, .viewportH = viewportH, .blurStrength = blurStrength, ._pad = 0.0 };
+        cb[0] = GpuConstants{ .viewportW = viewportW, .viewportH = viewportH, .blurStrength = blurStrength, .baseInst = baseInst };
     }
     CtxUnmap(r.ctx, r.constBuf);
 }
 
 void BindCommonPipeline(D3D11Renderer& r, u8* rtv, f32 viewportW, f32 viewportH) needs(Ffi)
 {
-    UpdateConstants(&r, viewportW, viewportH, 4.0);
+    UpdateConstants(&r, viewportW, viewportH, 4.0, 0);
     Viewport vp = { .topLeftX = 0.0, .topLeftY = 0.0, .width = viewportW, .height = viewportH, .minDepth = 0.0, .maxDepth = 1.0 };
     f32[4] blendFactor;
     blendFactor[0] = 0.0;
@@ -751,7 +871,10 @@ void DrawTextPass(D3D11Renderer& r, u32 glyphCount) needs(Ffi)
 export void RenderBlurPass(D3D11Renderer& r, u8* srcSrv, u8* dstRtv, f32 viewportW, f32 viewportH, f32 blurStrength) needs(Ffi)
 {
     if (r.dev == (u8*)0 || r.ctx == (u8*)0 || srcSrv == (u8*)0 || dstRtv == (u8*)0) return;
-    UpdateConstants(&r, viewportW, viewportH, blurStrength);
+    D3D11StateBackup saved;
+    SaveD3D11State(r.ctx, &saved);
+    defer RestoreD3D11State(r.ctx, &saved);
+    UpdateConstants(&r, viewportW, viewportH, blurStrength, 0);
     Viewport vp = { .topLeftX = 0.0, .topLeftY = 0.0, .width = viewportW, .height = viewportH, .minDepth = 0.0, .maxDepth = 1.0 };
     u8* rtvLocal = dstRtv;
     u8* srvLocal = srcSrv;
@@ -784,25 +907,37 @@ export void RenderBlurPass(D3D11Renderer& r, u8* srcSrv, u8* dstRtv, f32 viewpor
     }
 }
 
-/// Renders all SDF UI geometry + ClearType text in 2 instanced GPU draw calls total.
+/// Renders DrawList with exact Z-ordered interleaved SDF + ClearType batches and host state backup.
 @overflow(wrap)
 export u32 RenderDrawListGpu(D3D11Renderer& r, u8* rtv, f32 viewportW, f32 viewportH, DrawList* dl) needs(Ffi)
 {
     if (r.dev == (u8*)0 || r.ctx == (u8*)0 || rtv == (u8*)0 || dl == (DrawList*)0) return 0;
-    u32 sdfCount = 0;
-    u32 glyphCount = 0;
-    UploadAll(&r, dl, viewportW, viewportH, &sdfCount, &glyphCount);
-    if (sdfCount == 0 && glyphCount == 0) return 0;
+    DrawBatch[256] batches;
+    u32 batchCount = 0;
+    u32 total = 0;
+    UploadBatches(&r, dl, viewportW, viewportH, &batches, &batchCount, &total);
+    if (batchCount == 0) return 0;
+    D3D11StateBackup saved;
+    SaveD3D11State(r.ctx, &saved);
+    defer RestoreD3D11State(r.ctx, &saved);
     BindCommonPipeline(&r, rtv, viewportW, viewportH);
-    if (sdfCount > 0)
+    for (i in 0..<(u64)batchCount)
     {
-        DrawSdfPass(&r, sdfCount);
+        if (i < 256)
+        {
+            DrawBatch b = batches[i];
+            UpdateConstants(&r, viewportW, viewportH, 4.0, b.start);
+            if (b.kind == 0)
+            {
+                DrawSdfPass(&r, b.count);
+            }
+            else
+            {
+                DrawTextPass(&r, b.count);
+            }
+        }
     }
-    if (glyphCount > 0)
-    {
-        DrawTextPass(&r, glyphCount);
-    }
-    return sdfCount + glyphCount;
+    return total;
 }
 
 test "D3D11 WARP compiles SDF + Blur + ClearType Text shaders and executes 2-pass GPU render"
