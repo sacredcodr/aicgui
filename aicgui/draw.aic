@@ -27,6 +27,8 @@ export const u8 kDrawShadowRect = 11;
 
 export const u8 kDrawGradientRect = 12;
 
+export const u8 kDrawSvQuad = 13;
+
 export const u8 kAlignLeft = 0;
 
 export const u8 kAlignCenter = 1;
@@ -239,6 +241,13 @@ export void AddShadowRect(DrawList* dl, RectF r, f32 radius, f32 spread, u32 col
 export void AddGradientRect(DrawList* dl, RectF r, f32 radius, u32 topColor, u32 bottomColor) needs(Ffi)
 {
     DrawCmd c = { .kind = kDrawGradientRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = 0.0, .color = topColor, .color2 = bottomColor, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+/// Emits a single continuous 2D Saturation/Value gradient quad for `hueColor` (1 GPU instance).
+export void AddSvQuad(DrawList* dl, RectF r, u32 hueColor) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawSvQuad, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = 0.0, .color = hueColor, .color2 = hueColor, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
 }
 

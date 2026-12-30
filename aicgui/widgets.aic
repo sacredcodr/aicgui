@@ -922,9 +922,9 @@ u8 HexNib(u32 v)
 }
 
 @overflow(wrap)
-u64 FormatHexRgb(u32 col, u8[]& out)
+u64 FormatHexRgba(u32 col, u8[]& out)
 {
-    if (out.len < 7) return 0;
+    if (out.len < 9) return 0;
     out[0] = 35;
     out[1] = HexNib(col >> 20);
     out[2] = HexNib(col >> 16);
@@ -932,24 +932,14 @@ u64 FormatHexRgb(u32 col, u8[]& out)
     out[4] = HexNib(col >> 8);
     out[5] = HexNib(col >> 4);
     out[6] = HexNib(col);
-    return 7;
+    out[7] = HexNib(col >> 28);
+    out[8] = HexNib(col >> 24);
+    return 9;
 }
 
-void DrawSvGrid(GuiContext& c, RectF svR, f32 hue, f32 sat, f32 val) needs(Ffi)
+void DrawSvSquare(GuiContext& c, RectF svR, f32 hue, f32 sat, f32 val) needs(Ffi)
 {
-    f32 cellW = svR.w / 12.0;
-    f32 cellH = svR.h / 8.0;
-    for (gy in 0..<8)
-    {
-        f32 v = 1.0 - (((f32)gy + 0.5) / 8.0);
-        for (gx in 0..<12)
-        {
-            f32 s = ((f32)gx + 0.5) / 12.0;
-            u32 cellCol = types::HsvToRgb(hue, s, v, 255);
-            RectF cr = types::MakeRect(svR.x + ((f32)gx * cellW), svR.y + ((f32)gy * cellH), cellW + 0.5, cellH + 0.5);
-            draw::AddFillRect(c.draw, cr, cellCol);
-        }
-    }
+    draw::AddSvQuad(c.draw, svR, types::HsvToRgb(hue, 1.0, 1.0, 255));
     draw::AddStrokeRect(c.draw, svR, c.style.borderHairline, 1.0);
     f32 px = svR.x + (types::ClampF32(sat, 0.0, 1.0) * svR.w);
     f32 py = svR.y + ((1.0 - types::ClampF32(val, 0.0, 1.0)) * svR.h);
@@ -971,16 +961,30 @@ void DrawHueBar(GuiContext& c, RectF hueR, f32 hue) needs(Ffi)
     draw::AddFillRoundedRect(c.draw, types::MakeRect(hueR.x - 2.0, hy - 2.0, hueR.w + 4.0, 4.0), 2.0, types::Rgb(255, 255, 255));
 }
 
-/// Interactive 2D HSV Color Picker (SV square + rainbow Hue bar + live swatch & hex readout).
-export bool ColorPickerHsv(GuiContext& c, str label, f32& hue, f32& sat, f32& val, u32& outColor) needs(Ffi)
+void DrawAlphaBar(GuiContext& c, RectF alphaR, u32 rgbCol, f32 alpha) needs(Ffi)
 {
-    u64 svId = c.NextId(label);
-    u64 hueId = types::HashId(svId, "hue");
-    RectF r = c.NextItemRect(0.0, 136.0);
-    f32 hueW = 18.0;
-    RectF svR = types::MakeRect(r.x, r.y, (r.w - hueW) - 10.0, 104.0);
-    RectF hueR = types::MakeRect(r.Right() - hueW, r.y, hueW, 104.0);
-    bool changed = false;
+    draw::AddFillRect(c.draw, alphaR, types::Rgb(34, 38, 46));
+    draw::AddGradientRect(c.draw, alphaR, 0.0, types::WithAlpha(rgbCol, 255), types::WithAlpha(rgbCol, 0));
+    draw::AddStrokeRect(c.draw, alphaR, c.style.borderHairline, 1.0);
+    f32 ay = alphaR.y + ((1.0 - types::ClampF32(alpha, 0.0, 1.0)) * alphaR.h);
+    draw::AddFillRoundedRect(c.draw, types::MakeRect(alphaR.x - 2.0, ay - 2.0, alphaR.w + 4.0, 4.0), 2.0, types::Rgb(255, 255, 255));
+}
+
+void DrawColorPickerFooter(GuiContext& c, RectF footR, str label, u32 outColor) needs(Ffi)
+{
+    draw::AddFillRoundedRect(c.draw, types::MakeRect(footR.x, footR.y + 2.0, 28.0, 20.0), 4.0, outColor);
+    draw::AddStrokeRoundedRect(c.draw, types::MakeRect(footR.x, footR.y + 2.0, 28.0, 20.0), 4.0, c.style.borderHairline, 1.0);
+    draw::AddLabelText(c.draw, types::MakeRect(footR.x + 36.0, footR.y, footR.w - 118.0, footR.h), label, c.style.textPrimary, draw::kAlignLeft, false);
+    u8[12] hbuf;
+    u64 hn = FormatHexRgba(outColor, &hbuf);
+    unsafe
+    {
+        draw::AddText(c.draw, types::MakeRect(footR.x, footR.y, footR.w - 4.0, footR.h), mem::Str((u8*)hbuf, hn), c.style.textMuted, draw::kAlignRight, false);
+    }
+}
+
+bool UpdateColorPickerDrag(GuiContext& c, u64 svId, u64 hueId, u64 alphaId, RectF svR, RectF hueR, RectF alphaR, f32& hue, f32& sat, f32& val, f32& alpha)
+{
     if (c.IsHovered(svR) && c.LeftPressed())
     {
         c.activeId = svId;
@@ -989,31 +993,56 @@ export bool ColorPickerHsv(GuiContext& c, str label, f32& hue, f32& sat, f32& va
     {
         c.activeId = hueId;
     }
-    if (c.activeId == svId && (c.LeftDown() || c.LeftPressed()) && svR.w > 1.0 && svR.h > 1.0)
+    if (c.IsHovered(alphaR) && c.LeftPressed())
+    {
+        c.activeId = alphaId;
+    }
+    if (!c.LeftDown() && !c.LeftPressed()) return false;
+    if (c.activeId == svId && svR.w > 1.0 && svR.h > 1.0)
     {
         sat = types::ClampF32((c.input.mouseX - svR.x) / svR.w, 0.0, 1.0);
         val = 1.0 - types::ClampF32((c.input.mouseY - svR.y) / svR.h, 0.0, 1.0);
-        changed = true;
+        return true;
     }
-    if (c.activeId == hueId && (c.LeftDown() || c.LeftPressed()) && hueR.h > 1.0)
+    if (c.activeId == hueId && hueR.h > 1.0)
     {
         hue = types::ClampF32(((c.input.mouseY - hueR.y) / hueR.h) * 359.0, 0.0, 359.0);
-        changed = true;
+        return true;
     }
-    outColor = types::HsvToRgb(hue, sat, val, 255);
-    DrawSvGrid(&c, svR, hue, sat, val);
-    DrawHueBar(&c, hueR, hue);
-    RectF footR = types::MakeRect(r.x, r.y + 110.0, r.w, 24.0);
-    draw::AddFillRoundedRect(c.draw, types::MakeRect(footR.x, footR.y + 2.0, 28.0, 20.0), 4.0, outColor);
-    draw::AddStrokeRoundedRect(c.draw, types::MakeRect(footR.x, footR.y + 2.0, 28.0, 20.0), 4.0, c.style.borderHairline, 1.0);
-    draw::AddLabelText(c.draw, types::MakeRect(footR.x + 36.0, footR.y, footR.w - 110.0, footR.h), label, c.style.textPrimary, draw::kAlignLeft, false);
-    u8[12] hbuf;
-    u64 hn = FormatHexRgb(outColor, &hbuf);
-    unsafe
+    if (c.activeId == alphaId && alphaR.h > 1.0)
     {
-        draw::AddText(c.draw, types::MakeRect(footR.x, footR.y, footR.w - 4.0, footR.h), mem::Str((u8*)hbuf, hn), c.style.textMuted, draw::kAlignRight, false);
+        alpha = 1.0 - types::ClampF32((c.input.mouseY - alphaR.y) / alphaR.h, 0.0, 1.0);
+        return true;
     }
+    return false;
+}
+
+/// Interactive 2D RGBA Color Picker (smooth 1-command SV quad + Hue bar + Alpha bar + #RRGGBBAA).
+export bool ColorPickerRgba(GuiContext& c, str label, f32& hue, f32& sat, f32& val, f32& alpha, u32& outColor) needs(Ffi)
+{
+    u64 svId = c.NextId(label);
+    u64 hueId = types::HashId(svId, "hue");
+    u64 alphaId = types::HashId(svId, "alpha");
+    RectF r = c.NextItemRect(0.0, 136.0);
+    f32 barW = 16.0;
+    RectF svR = types::MakeRect(r.x, r.y, (r.w - (barW * 2.0)) - 16.0, 104.0);
+    RectF hueR = types::MakeRect(svR.Right() + 8.0, r.y, barW, 104.0);
+    RectF alphaR = types::MakeRect(r.Right() - barW, r.y, barW, 104.0);
+    bool changed = UpdateColorPickerDrag(&c, svId, hueId, alphaId, svR, hueR, alphaR, &hue, &sat, &val, &alpha);
+    u8 aByte = (u8)types::ClampI32((i32)((types::ClampF32(alpha, 0.0, 1.0) * 255.0) + 0.5), 0, 255);
+    outColor = types::HsvToRgb(hue, sat, val, aByte);
+    DrawSvSquare(&c, svR, hue, sat, val);
+    DrawHueBar(&c, hueR, hue);
+    DrawAlphaBar(&c, alphaR, outColor, alpha);
+    DrawColorPickerFooter(&c, types::MakeRect(r.x, r.y + 110.0, r.w, 24.0), label, outColor);
     return changed;
+}
+
+/// Interactive 2D RGB HSV Color Picker (opaque alpha convenience wrapper).
+export bool ColorPickerHsv(GuiContext& c, str label, f32& hue, f32& sat, f32& val, u32& outColor) needs(Ffi)
+{
+    f32 a = 1.0;
+    return ColorPickerRgba(&c, label, &hue, &sat, &val, &a, &outColor);
 }
 
 test "Toggle flips value on mouse press + release"
@@ -1137,5 +1166,5 @@ test "KeyBind arms on click, binds F1, clears on Escape, and extended widgets em
     }
     c.EndPanel();
     c.EndFrame();
-    expect (cleared && vk == 0 && pickedCol != 0 && draw::CmdCount(c.draw) > 120);
+    expect (cleared && vk == 0 && pickedCol != 0 && draw::CmdCount(c.draw) > 40);
 }
