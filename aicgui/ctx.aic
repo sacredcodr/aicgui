@@ -1,0 +1,317 @@
+module aicgui::ctx needs(Ffi);
+
+import aicgui::types;
+import aicgui::style;
+import aicgui::draw;
+
+export const u32 kBtnLeftDown = 1;
+
+export const u32 kBtnLeftPressed = 2;
+
+export const u32 kBtnLeftReleased = 4;
+
+export const u32 kBtnRightDown = 8;
+
+export const u32 kBtnRightPressed = 16;
+
+const u32 kLayoutInPanel = 1;
+
+const u32 kLayoutSameLine = 2;
+
+/// Per-frame platform input snapshot.
+export struct InputState
+{
+    f32 mouseX;
+    f32 mouseY;
+    f32 prevMouseX;
+    f32 prevMouseY;
+    f32 wheelDelta;
+    u32 buttons;
+    f32 dt;
+    f32 viewportW;
+    f32 viewportH;
+};
+
+/// Active panel and flow-layout cursor state.
+export struct LayoutState
+{
+    RectF panelRect;
+    f32 cursorX;
+    f32 cursorY;
+    f32 lastItemX;
+    f32 lastItemY;
+    f32 lastItemW;
+    f32 lastItemH;
+    f32 contentWidth;
+    f32 indent;
+    i32 colCount;
+    i32 colIndex;
+    f32 colStartY;
+    f32 colMaxY;
+    u32 flags;
+};
+
+/// Root immediate-mode GUI context (explicit ownership, no hidden globals).
+export struct GuiContext
+{
+    Style style;
+    InputState input;
+    LayoutState layout;
+    DrawList* draw;
+    u64 hotId;
+    u64 activeId;
+    u64 focusId;
+    u64 idSeed;
+    u64 frameCount;
+};
+
+export bool GuiContext::LeftDown(&self)
+{
+    return (self.input.buttons & kBtnLeftDown) != 0;
+}
+
+export bool GuiContext::LeftPressed(&self)
+{
+    return (self.input.buttons & kBtnLeftPressed) != 0;
+}
+
+export bool GuiContext::LeftReleased(&self)
+{
+    return (self.input.buttons & kBtnLeftReleased) != 0;
+}
+
+export bool GuiContext::RightDown(&self)
+{
+    return (self.input.buttons & kBtnRightDown) != 0;
+}
+
+export bool GuiContext::RightPressed(&self)
+{
+    return (self.input.buttons & kBtnRightPressed) != 0;
+}
+
+export InputState EmptyInput(f32 viewportW, f32 viewportH)
+{
+    return InputState{ .mouseX = -1.0, .mouseY = -1.0, .prevMouseX = -1.0, .prevMouseY = -1.0, .wheelDelta = 0.0, .buttons = 0, .dt = 0.016, .viewportW = viewportW, .viewportH = viewportH };
+}
+
+LayoutState EmptyLayout()
+{
+    return LayoutState{ .panelRect = types::MakeRect(0.0, 0.0, 0.0, 0.0), .cursorX = 0.0, .cursorY = 0.0, .lastItemX = 0.0, .lastItemY = 0.0, .lastItemW = 0.0, .lastItemH = 0.0, .contentWidth = 0.0, .indent = 0.0, .colCount = 1, .colIndex = 0, .colStartY = 0.0, .colMaxY = 0.0, .flags = 0 };
+}
+
+export GuiContext NewContext() needs(Ffi)
+{
+    return GuiContext{ .style = style::DefaultDarkStyle(), .input = EmptyInput(800.0, 600.0), .layout = EmptyLayout(), .draw = draw::AllocDrawList(), .hotId = 0, .activeId = 0, .focusId = 0, .idSeed = 0, .frameCount = 0 };
+}
+
+export void GuiContext::Free(&self) needs(Ffi)
+{
+    draw::FreeDrawList(self.draw);
+    self.draw = (DrawList*)0;
+}
+
+export void GuiContext::BeginFrame(&self, InputState inp) needs(Ffi)
+{
+    self.input = inp;
+    draw::Clear(self.draw);
+    self.hotId = 0;
+    self.idSeed = 0;
+    self.layout = EmptyLayout();
+    self.frameCount = self.frameCount + 1;
+    RectF full = types::MakeRect(0.0, 0.0, inp.viewportW, inp.viewportH);
+    draw::AddFillRect(self.draw, full, self.style.bgCanvas);
+}
+
+export void GuiContext::EndFrame(&self)
+{
+    if (!self.LeftDown())
+    {
+        self.activeId = 0;
+    }
+}
+
+export u64 GuiContext::PushId(&self, str label)
+{
+    u64 prev = self.idSeed;
+    self.idSeed = types::HashId(self.idSeed, label);
+    return prev;
+}
+
+export void GuiContext::PopId(&self, u64 prevSeed)
+{
+    self.idSeed = prevSeed;
+}
+
+export u64 GuiContext::NextId(&self, str label)
+{
+    return types::HashId(self.idSeed, label);
+}
+
+export bool GuiContext::IsHovered(&self, RectF r)
+{
+    return types::RectContainsXY(r, self.input.mouseX, self.input.mouseY);
+}
+
+/// Starts a clipped surface panel and initializes the flow layout cursor.
+export bool GuiContext::BeginPanel(&self, str title, RectF bounds) needs(Ffi)
+{
+    draw::AddFillRoundedRect(self.draw, bounds, self.style.panelRadius, self.style.bgPanel);
+    draw::AddStrokeRoundedRect(self.draw, bounds, self.style.panelRadius, self.style.borderHairline, 1.0);
+    draw::PushClipRect(self.draw, bounds);
+    f32 pad = self.style.panelPadding;
+    f32 topY = bounds.y + pad;
+    if (title.len > 0)
+    {
+        RectF headerRect = types::MakeRect(bounds.x + pad, topY, bounds.w - (pad * 2.0), 24.0);
+        draw::AddText(self.draw, headerRect, title, self.style.textPrimary, draw::kAlignLeft, true);
+        f32 sepY = topY + 28.0;
+        draw::AddLine(self.draw, bounds.x + pad, sepY, bounds.Right() - pad, sepY, self.style.borderHairline, 1.0);
+        topY = sepY + 10.0;
+    }
+    self.layout = EmptyLayout();
+    self.layout.panelRect = bounds;
+    self.layout.cursorX = bounds.x + pad;
+    self.layout.cursorY = topY;
+    self.layout.contentWidth = bounds.w - (pad * 2.0);
+    self.layout.flags = kLayoutInPanel;
+    return true;
+}
+
+export void GuiContext::EndPanel(&self) needs(Ffi)
+{
+    if ((self.layout.flags & kLayoutInPanel) == 0) return;
+    draw::PopClipRect(self.draw);
+    self.layout.flags = self.layout.flags & ~kLayoutInPanel;
+}
+
+/// Computes the next widget rectangle in the active panel and advances the cursor.
+export RectF GuiContext::NextItemRect(&self, f32 width, f32 height)
+{
+    f32 w = width;
+    if (w <= 0.0)
+    {
+        w = self.CurrentColumnWidth();
+    }
+    f32 h = height;
+    if (h <= 0.0)
+    {
+        h = self.style.rowHeight;
+    }
+    f32 x = self.layout.cursorX + self.layout.indent;
+    f32 y = self.layout.cursorY;
+    if ((self.layout.flags & kLayoutSameLine) != 0)
+    {
+        x = (self.layout.lastItemX + self.layout.lastItemW) + self.style.rowGap;
+        y = self.layout.lastItemY;
+        self.layout.flags = self.layout.flags & ~kLayoutSameLine;
+    }
+    else
+    {
+        self.layout.cursorY = y + h + self.style.rowGap;
+    }
+    self.layout.lastItemX = x;
+    self.layout.lastItemY = y;
+    self.layout.lastItemW = w;
+    self.layout.lastItemH = h;
+    if (self.layout.cursorY > self.layout.colMaxY)
+    {
+        self.layout.colMaxY = self.layout.cursorY;
+    }
+    return types::MakeRect(x, y, w, h);
+}
+
+export f32 GuiContext::CurrentColumnWidth(&self)
+{
+    f32 avail = self.layout.contentWidth - self.layout.indent;
+    if (self.layout.colCount <= 1) return avail;
+    f32 gaps = (f32)(self.layout.colCount - 1) * self.style.colGap;
+    return (avail - gaps) / (f32)self.layout.colCount;
+}
+
+export void GuiContext::SameLine(&self)
+{
+    self.layout.flags = self.layout.flags | kLayoutSameLine;
+}
+
+export void GuiContext::Spacing(&self, f32 px)
+{
+    self.layout.cursorY = self.layout.cursorY + px;
+}
+
+export void GuiContext::Indent(&self)
+{
+    self.layout.indent = self.layout.indent + self.style.indentWidth;
+}
+
+export void GuiContext::Unindent(&self)
+{
+    self.layout.indent = self.layout.indent - self.style.indentWidth;
+    if (self.layout.indent < 0.0)
+    {
+        self.layout.indent = 0.0;
+    }
+}
+
+export void GuiContext::BeginColumns(&self, i32 count)
+{
+    i32 n = types::ClampI32(count, 1, 8);
+    self.layout.colCount = n;
+    self.layout.colIndex = 0;
+    self.layout.colStartY = self.layout.cursorY;
+    self.layout.colMaxY = self.layout.cursorY;
+    self.layout.cursorX = self.layout.panelRect.x + self.style.panelPadding;
+}
+
+export void GuiContext::NextColumn(&self)
+{
+    if (self.layout.colCount <= 1) return;
+    if (self.layout.cursorY > self.layout.colMaxY)
+    {
+        self.layout.colMaxY = self.layout.cursorY;
+    }
+    self.layout.colIndex = self.layout.colIndex + 1;
+    if (self.layout.colIndex >= self.layout.colCount)
+    {
+        self.layout.colIndex = 0;
+        self.layout.colStartY = self.layout.colMaxY;
+    }
+    f32 colW = self.CurrentColumnWidth();
+    f32 baseX = self.layout.panelRect.x + self.style.panelPadding;
+    self.layout.cursorX = baseX + ((f32)self.layout.colIndex * (colW + self.style.colGap));
+    self.layout.cursorY = self.layout.colStartY;
+}
+
+export void GuiContext::EndColumns(&self)
+{
+    if (self.layout.cursorY > self.layout.colMaxY)
+    {
+        self.layout.colMaxY = self.layout.cursorY;
+    }
+    self.layout.colCount = 1;
+    self.layout.colIndex = 0;
+    self.layout.cursorX = self.layout.panelRect.x + self.style.panelPadding;
+    self.layout.cursorY = self.layout.colMaxY;
+}
+
+test "GuiContext layout flow, SameLine, and 2-column split"
+{
+    GuiContext c = NewContext();
+    defer c.Free();
+    c.BeginFrame(EmptyInput(800.0, 600.0));
+    bool open = c.BeginPanel("Settings", types::MakeRect(20.0, 20.0, 400.0, 300.0));
+    expect (open);
+    RectF r0 = c.NextItemRect(100.0, 32.0);
+    c.SameLine();
+    RectF r1 = c.NextItemRect(100.0, 32.0);
+    expect (r0.y == r1.y && r1.x > r0.Right());
+    c.BeginColumns(2);
+    RectF left = c.NextItemRect(0.0, 32.0);
+    c.NextColumn();
+    RectF right = c.NextItemRect(0.0, 32.0);
+    c.EndColumns();
+    expect (left.y == right.y && right.x > left.Right());
+    c.EndPanel();
+    c.EndFrame();
+    expect (c.frameCount == 1 && draw::CmdCount(c.draw) >= 4);
+}

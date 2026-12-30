@@ -1,0 +1,190 @@
+module aicgui::types;
+
+/// 2D floating-point vector.
+export struct Vec2
+{
+    f32 x;
+    f32 y;
+};
+
+/// Axis-aligned rectangle in screen pixels.
+export struct RectF
+{
+    f32 x;
+    f32 y;
+    f32 w;
+    f32 h;
+};
+
+export Vec2 MakeVec2(f32 x, f32 y)
+{
+    return Vec2{ .x = x, .y = y };
+}
+
+export RectF MakeRect(f32 x, f32 y, f32 w, f32 h)
+{
+    return RectF{ .x = x, .y = y, .w = w, .h = h };
+}
+
+export f32 RectF::Right(self)
+{
+    return self.x + self.w;
+}
+
+export f32 RectF::Bottom(self)
+{
+    return self.y + self.h;
+}
+
+export bool RectContainsXY(RectF r, f32 px, f32 py)
+{
+    bool inX = (px >= r.x) && (px < (r.x + r.w));
+    bool inY = (py >= r.y) && (py < (r.y + r.h));
+    return inX && inY;
+}
+
+export RectF RectF::Inset(self, f32 pad)
+{
+    f32 nw = self.w - (pad * 2.0);
+    f32 nh = self.h - (pad * 2.0);
+    if (nw < 0.0)
+    {
+        nw = 0.0;
+    }
+    if (nh < 0.0)
+    {
+        nh = 0.0;
+    }
+    return RectF{ .x = self.x + pad, .y = self.y + pad, .w = nw, .h = nh };
+}
+
+export RectF RectF::Intersect(self, RectF other)
+{
+    f32 x0 = MaxF32(self.x, other.x);
+    f32 y0 = MaxF32(self.y, other.y);
+    f32 x1 = MinF32(self.Right(), other.Right());
+    f32 y1 = MinF32(self.Bottom(), other.Bottom());
+    f32 w = x1 - x0;
+    f32 h = y1 - y0;
+    if (w < 0.0)
+    {
+        w = 0.0;
+    }
+    if (h < 0.0)
+    {
+        h = 0.0;
+    }
+    return RectF{ .x = x0, .y = y0, .w = w, .h = h };
+}
+
+/// Packs RGBA into 0xAARRGGBB (native little-endian BGRA for Win32 DIBs).
+export u32 Rgba(u8 r, u8 g, u8 b, u8 a)
+{
+    u32 bb = (u32)b;
+    u32 gg = (u32)g << 8;
+    u32 rr = (u32)r << 16;
+    u32 aa = (u32)a << 24;
+    return (bb | gg) | (rr | aa);
+}
+
+export u32 Rgb(u8 r, u8 g, u8 b)
+{
+    return Rgba(r, g, b, 255);
+}
+
+export u32 WithAlpha(u32 col, u8 a)
+{
+    return (col & 0x00FFFFFF) | ((u32)a << 24);
+}
+
+export u8 ColorR(u32 col)
+{
+    return (u8)((col >> 16) & 0xFF);
+}
+
+export u8 ColorG(u32 col)
+{
+    return (u8)((col >> 8) & 0xFF);
+}
+
+export u8 ColorB(u32 col)
+{
+    return (u8)(col & 0xFF);
+}
+
+export u8 ColorA(u32 col)
+{
+    return (u8)((col >> 24) & 0xFF);
+}
+
+/// Converts 0xAARRGGBB to Win32 GDI COLORREF (0x00BBGGRR).
+export u32 ToColorRef(u32 col)
+{
+    u32 r = (u32)ColorR(col);
+    u32 g = (u32)ColorG(col) << 8;
+    u32 b = (u32)ColorB(col) << 16;
+    return (r | g) | b;
+}
+
+export f32 MinF32(f32 a, f32 b)
+{
+    if (a < b) return a;
+    return b;
+}
+
+export f32 MaxF32(f32 a, f32 b)
+{
+    if (a > b) return a;
+    return b;
+}
+
+export f32 ClampF32(f32 v, f32 lo, f32 hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+export i32 ClampI32(i32 v, i32 lo, i32 hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+/// FNV-1a 64-bit widget ID hash with optional parent seed.
+@overflow(wrap)
+export u64 HashId(u64 seed, str label)
+{
+    u64 h = 14695981039346656037;
+    if (seed != 0)
+    {
+        h = seed;
+    }
+    for (b in label)
+    {
+        h = h ^ (u64)b;
+        h = h * 1099511628211;
+    }
+    if (h == 0) return 1;
+    return h;
+}
+
+test "Rect hit test, inset, intersect, packed Color, and HashId"
+{
+    RectF r = MakeRect(10.0, 20.0, 100.0, 40.0);
+    expect (RectContainsXY(r, 10.0, 20.0));
+    expect (RectContainsXY(r, 109.0, 59.0));
+    expect (!RectContainsXY(r, 110.0, 59.0));
+    RectF inner = r.Inset(5.0);
+    expect (inner.x == 15.0 && inner.y == 25.0 && inner.w == 90.0 && inner.h == 30.0);
+    RectF clip = r.Intersect(MakeRect(50.0, 30.0, 100.0, 100.0));
+    expect (clip.x == 50.0 && clip.y == 30.0 && clip.w == 60.0 && clip.h == 30.0);
+    u32 c = Rgba(0x12, 0x34, 0x56, 0xFF);
+    expect (c == 0xFF123456);
+    expect (ToColorRef(c) == 0x00563412);
+    expect (ColorA(WithAlpha(c, 128)) == 128);
+    u64 idA = HashId(0, "Apply");
+    u64 idB = HashId(0, "Cancel");
+    expect (idA != 0 && idB != 0 && idA != idB);
+}

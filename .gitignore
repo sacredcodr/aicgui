@@ -1,0 +1,7 @@
+*.exe
+*.dll
+*.pdb
+*.obj
+*.map
+build/
+.DS_Store

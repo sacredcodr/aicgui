@@ -1,0 +1,417 @@
+module aicgui::widgets needs(Ffi);
+
+import aicgui::types;
+import aicgui::draw;
+import aicgui::ctx;
+
+/// Formats a signed 32-bit integer into `out` and returns bytes written.
+u64 FormatI32(i32 val, u8[]& out)
+{
+    if (out.len < 16) return 0;
+    u64 pos = 0;
+    i64 v = (i64)val;
+    if (v < 0)
+    {
+        out[pos] = 45;
+        pos = pos + 1;
+        v = -v;
+    }
+    u8[16] tmp;
+    u64 n = 0;
+    if (v == 0)
+    {
+        tmp[0] = 48;
+        n = 1;
+    }
+    while (v > 0 && n < 16)
+    {
+        tmp[n] = (u8)(48 + (v % 10));
+        v = v / 10;
+        n = n + 1;
+    }
+    for (i in 0..<n)
+    {
+        out[pos] = tmp[(n - 1) - i];
+        pos = pos + 1;
+    }
+    return pos;
+}
+
+/// Formats `val` with one decimal place (e.g. "72.5") into `out`.
+u64 FormatF32Tenths(f32 val, u8[]& out)
+{
+    if (out.len < 20) return 0;
+    f32 scaledF = val * 10.0;
+    if (scaledF >= 0.0)
+    {
+        scaledF = scaledF + 0.5;
+    }
+    else
+    {
+        scaledF = scaledF - 0.5;
+    }
+    i32 tenths = (i32)scaledF;
+    u64 pos = 0;
+    if (tenths < 0)
+    {
+        out[pos] = 45;
+        pos = pos + 1;
+        tenths = -tenths;
+    }
+    i32 whole = tenths / 10;
+    i32 frac = tenths % 10;
+    u8[16] wbuf;
+    u64 wn = FormatI32(whole, &wbuf);
+    for (i in 0..<wn)
+    {
+        out[pos] = wbuf[i];
+        pos = pos + 1;
+    }
+    out[pos] = 46;
+    out[pos + 1] = (u8)(48 + frac);
+    return pos + 2;
+}
+
+/// Shared click interaction logic for buttons and toggles.
+bool ButtonBehavior(GuiContext& c, u64 id, RectF r, bool& outHovered, bool& outHeld)
+{
+    bool hovered = c.IsHovered(r);
+    if (hovered)
+    {
+        c.hotId = id;
+        if (c.LeftPressed())
+        {
+            c.activeId = id;
+            c.focusId = id;
+        }
+    }
+    bool clicked = false;
+    if (c.activeId == id && c.LeftReleased())
+    {
+        if (hovered)
+        {
+            clicked = true;
+        }
+        c.activeId = 0;
+    }
+    outHovered = hovered;
+    outHeld = (c.activeId == id) && c.LeftDown();
+    return clicked;
+}
+
+export void Label(GuiContext& c, str text) needs(Ffi)
+{
+    RectF r = c.NextItemRect(0.0, 22.0);
+    draw::AddText(c.draw, r, text, c.style.textPrimary, draw::kAlignLeft, false);
+}
+
+export void LabelMuted(GuiContext& c, str text) needs(Ffi)
+{
+    RectF r = c.NextItemRect(0.0, 20.0);
+    draw::AddText(c.draw, r, text, c.style.textMuted, draw::kAlignLeft, false);
+}
+
+export void SectionHeader(GuiContext& c, str text) needs(Ffi)
+{
+    c.Spacing(4.0);
+    RectF r = c.NextItemRect(0.0, 22.0);
+    draw::AddText(c.draw, r, text, c.style.textMuted, draw::kAlignLeft, true);
+}
+
+export void Separator(GuiContext& c) needs(Ffi)
+{
+    RectF r = c.NextItemRect(0.0, 8.0);
+    f32 y = r.y + (r.h * 0.5);
+    draw::AddLine(c.draw, r.x, y, r.Right(), y, c.style.borderHairline, 1.0);
+}
+
+/// Neutral surface button. Returns true on click release inside bounds.
+export bool Button(GuiContext& c, str label, f32 width) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(width, c.style.rowHeight);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    u32 bg = c.style.bgControl;
+    if (held)
+    {
+        bg = c.style.bgControlActive;
+    }
+    else
+    if (hovered)
+    {
+        bg = c.style.bgControlHover;
+    }
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, bg);
+    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
+    draw::AddText(c.draw, r, label, c.style.textPrimary, draw::kAlignCenter, false);
+    return clicked;
+}
+
+/// Primary action button using the theme's single accent color.
+export bool AccentButton(GuiContext& c, str label, f32 width) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(width, c.style.rowHeight);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    u32 bg = c.style.accent;
+    if (hovered && !held)
+    {
+        bg = c.style.accentHover;
+    }
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, bg);
+    draw::AddText(c.draw, r, label, c.style.textOnAccent, draw::kAlignCenter, true);
+    return clicked;
+}
+
+/// Compact single-line toggle switch row (label left, pill switch right).
+export bool Toggle(GuiContext& c, str label, bool& value) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    if (clicked)
+    {
+        value = !value;
+    }
+    if (hovered)
+    {
+        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+    }
+    RectF textR = types::MakeRect(r.x + 6.0, r.y, r.w - 52.0, r.h);
+    draw::AddText(c.draw, textR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    f32 swW = 36.0;
+    f32 swH = 20.0;
+    RectF sw = types::MakeRect((r.Right() - swW) - 4.0, r.y + ((r.h - swH) * 0.5), swW, swH);
+    u32 track = c.style.trackOff;
+    f32 knobX = sw.x + 10.0;
+    if (value)
+    {
+        track = c.style.accent;
+        knobX = sw.Right() - 10.0;
+    }
+    draw::AddFillRoundedRect(c.draw, sw, 10.0, track);
+    draw::AddFillCircle(c.draw, knobX, sw.y + (swH * 0.5), 7.0, c.style.knob);
+    return clicked;
+}
+
+/// Compact single-line checkbox row.
+export bool Checkbox(GuiContext& c, str label, bool& value) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    if (clicked)
+    {
+        value = !value;
+    }
+    f32 boxSz = 18.0;
+    RectF box = types::MakeRect(r.x + 4.0, r.y + ((r.h - boxSz) * 0.5), boxSz, boxSz);
+    u32 fill = c.style.bgControl;
+    if (value)
+    {
+        fill = c.style.accent;
+    }
+    else
+    if (hovered)
+    {
+        fill = c.style.bgControlHover;
+    }
+    draw::AddFillRoundedRect(c.draw, box, 4.0, fill);
+    draw::AddStrokeRoundedRect(c.draw, box, 4.0, c.style.borderHairline, 1.0);
+    if (value)
+    {
+        RectF mark = box.Inset(5.0);
+        draw::AddFillRoundedRect(c.draw, mark, 2.0, c.style.textOnAccent);
+    }
+    RectF textR = types::MakeRect(box.Right() + 10.0, r.y, (r.w - boxSz) - 18.0, r.h);
+    draw::AddText(c.draw, textR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    return clicked;
+}
+
+bool SliderDragValue(GuiContext& c, u64 id, RectF r, f32& value, f32 minVal, f32 maxVal)
+{
+    if (c.IsHovered(r))
+    {
+        c.hotId = id;
+        if (c.LeftPressed())
+        {
+            c.activeId = id;
+            c.focusId = id;
+        }
+    }
+    if (c.activeId != id || !c.LeftDown() || r.w <= 1.0) return false;
+    f32 t = types::ClampF32((c.input.mouseX - r.x) / r.w, 0.0, 1.0);
+    f32 next = minVal + (t * (maxVal - minVal));
+    if (next == value) return false;
+    value = next;
+    return true;
+}
+
+/// Inline filled-bar float slider (label left, value right, click/drag anywhere on row).
+export bool SliderF32(GuiContext& c, str label, f32& value, f32 minVal, f32 maxVal) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    bool changed = SliderDragValue(&c, id, r, &value, minVal, maxVal);
+    f32 span = maxVal - minVal;
+    f32 frac = 0.0;
+    if (span > 0.0001)
+    {
+        frac = types::ClampF32((value - minVal) / span, 0.0, 1.0);
+    }
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+    if (frac > 0.0)
+    {
+        RectF fillR = types::MakeRect(r.x, r.y, r.w * frac, r.h);
+        draw::AddFillRoundedRect(c.draw, fillR, c.style.controlRadius, types::WithAlpha(c.style.accent, 165));
+    }
+    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
+    RectF lblR = types::MakeRect(r.x + 10.0, r.y, r.w - 70.0, r.h);
+    draw::AddText(c.draw, lblR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    u8[24] numBuf;
+    u64 n = FormatF32Tenths(value, &numBuf);
+    unsafe
+    {
+        str numStr = mem::Str((u8*)numBuf, n);
+        RectF valR = types::MakeRect(r.x, r.y, r.w - 10.0, r.h);
+        draw::AddText(c.draw, valR, numStr, c.style.textPrimary, draw::kAlignRight, false);
+    }
+    return changed;
+}
+
+/// Inline filled-bar integer slider.
+export bool SliderI32(GuiContext& c, str label, i32& value, i32 minVal, i32 maxVal) needs(Ffi)
+{
+    f32 fv = (f32)value;
+    bool moved = SliderF32(&c, label, &fv, (f32)minVal, (f32)maxVal);
+    i32 rounded = (i32)(fv + 0.5);
+    if (fv < 0.0)
+    {
+        rounded = (i32)(fv - 0.5);
+    }
+    i32 clamped = types::ClampI32(rounded, minVal, maxVal);
+    if (moved && clamped != value)
+    {
+        value = clamped;
+        return true;
+    }
+    return false;
+}
+
+/// Clean horizontal progress bar with inline label.
+export void ProgressBar(GuiContext& c, str label, f32 fraction) needs(Ffi)
+{
+    RectF r = c.NextItemRect(0.0, 26.0);
+    f32 f = types::ClampF32(fraction, 0.0, 1.0);
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+    if (f > 0.0)
+    {
+        RectF fillR = types::MakeRect(r.x, r.y, r.w * f, r.h);
+        draw::AddFillRoundedRect(c.draw, fillR, c.style.controlRadius, c.style.accent);
+    }
+    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
+    if (label.len > 0)
+    {
+        draw::AddText(c.draw, r, label, c.style.textPrimary, draw::kAlignCenter, false);
+    }
+}
+
+/// Selectable list / sidebar navigation row.
+export bool Selectable(GuiContext& c, str label, bool selected) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    if (selected)
+    {
+        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, types::WithAlpha(c.style.accent, 42));
+    }
+    else
+    if (hovered)
+    {
+        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+    }
+    u32 tc = c.style.textMuted;
+    if (selected || hovered)
+    {
+        tc = c.style.textPrimary;
+    }
+    RectF textR = types::MakeRect(r.x + 10.0, r.y, r.w - 16.0, r.h);
+    draw::AddText(c.draw, textR, label, tc, draw::kAlignLeft, selected);
+    return clicked;
+}
+
+/// Compact pill sub-tab (pair with `c.SameLine()` for a horizontal strip).
+export bool TabPill(GuiContext& c, str label, bool active, f32 width) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(width, 28.0);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    if (active)
+    {
+        draw::AddFillRoundedRect(c.draw, r, 6.0, c.style.accent);
+        draw::AddText(c.draw, r, label, c.style.textOnAccent, draw::kAlignCenter, true);
+    }
+    else
+    {
+        if (hovered)
+        {
+            draw::AddFillRoundedRect(c.draw, r, 6.0, c.style.bgControl);
+        }
+        draw::AddText(c.draw, r, label, c.style.textMuted, draw::kAlignCenter, false);
+    }
+    return clicked;
+}
+
+test "Toggle flips value on mouse press + release"
+{
+    GuiContext c = ctx::NewContext();
+    defer c.Free();
+    bool enabled = false;
+    InputState inp = ctx::EmptyInput(600.0, 400.0);
+    inp.mouseX = 100.0;
+    inp.mouseY = 75.0;
+    inp.buttons = ctx::kBtnLeftDown | ctx::kBtnLeftPressed;
+    c.BeginFrame(inp);
+    bool _p1 = c.BeginPanel("Test", types::MakeRect(10.0, 10.0, 300.0, 200.0));
+    bool _t1 = Toggle(&c, "Enable VSync", &enabled);
+    c.EndPanel();
+    c.EndFrame();
+    expect (c.activeId != 0);
+    inp.buttons = ctx::kBtnLeftReleased;
+    c.BeginFrame(inp);
+    bool _p2 = c.BeginPanel("Test", types::MakeRect(10.0, 10.0, 300.0, 200.0));
+    bool toggled = Toggle(&c, "Enable VSync", &enabled);
+    c.EndPanel();
+    c.EndFrame();
+    expect (toggled && enabled);
+}
+
+test "SliderF32 drags value proportionally"
+{
+    GuiContext c = ctx::NewContext();
+    defer c.Free();
+    f32 speed = 25.0;
+    InputState inp = ctx::EmptyInput(600.0, 400.0);
+    inp.mouseX = 160.0;
+    inp.mouseY = 75.0;
+    inp.buttons = ctx::kBtnLeftDown | ctx::kBtnLeftPressed;
+    c.BeginFrame(inp);
+    bool _p = c.BeginPanel("Test", types::MakeRect(10.0, 10.0, 300.0, 200.0));
+    bool slid = SliderF32(&c, "Speed", &speed, 0.0, 100.0);
+    c.EndPanel();
+    c.EndFrame();
+    expect (slid && speed > 40.0 && speed < 60.0);
+}

@@ -1,0 +1,254 @@
+module aicgui::draw needs(Ffi);
+
+import std::mem;
+import aicgui::types;
+
+export const u8 kDrawFillRect = 1;
+
+export const u8 kDrawStrokeRect = 2;
+
+export const u8 kDrawFillRoundedRect = 3;
+
+export const u8 kDrawStrokeRoundedRect = 4;
+
+export const u8 kDrawLine = 5;
+
+export const u8 kDrawFillCircle = 6;
+
+export const u8 kDrawText = 7;
+
+export const u8 kDrawClipPush = 8;
+
+export const u8 kDrawClipPop = 9;
+
+export const u8 kAlignLeft = 0;
+
+export const u8 kAlignCenter = 1;
+
+export const u8 kAlignRight = 2;
+
+/// Backend-agnostic immediate-mode draw primitive (packed 0xAARRGGBB color).
+export struct DrawCmd
+{
+    u8 kind;
+    u8 align;
+    u16 flags;
+    f32 x;
+    f32 y;
+    f32 w;
+    f32 h;
+    f32 radius;
+    f32 thickness;
+    u32 color;
+    u32 textOffset;
+    u32 textLen;
+};
+
+/// Contiguous, zero-alloc-per-frame draw command and text arena buffer.
+export struct DrawList
+{
+    DrawCmd* cmds;
+    u64 cmdLen;
+    u64 cmdCap;
+    u8* textData;
+    u64 textLen;
+    u64 textCap;
+};
+
+export DrawList* AllocDrawList() needs(Ffi)
+{
+    return (DrawList*)mem::AllocZeroed(sizeof(DrawList));
+}
+
+export void FreeDrawList(DrawList* dl) needs(Ffi)
+{
+    if (dl == (DrawList*)0) return;
+    unsafe
+    {
+        if (dl[0].cmds != (DrawCmd*)0)
+        {
+            mem::Free((u8*)dl[0].cmds);
+        }
+        if (dl[0].textData != (u8*)0)
+        {
+            mem::Free(dl[0].textData);
+        }
+    }
+    mem::Free((u8*)dl);
+}
+
+export void Clear(DrawList* dl)
+{
+    if (dl == (DrawList*)0) return;
+    unsafe
+    {
+        dl[0].cmdLen = 0;
+        dl[0].textLen = 0;
+    }
+}
+
+export u64 CmdCount(DrawList* dl)
+{
+    if (dl == (DrawList*)0) return 0;
+    unsafe
+    {
+        return dl[0].cmdLen;
+    }
+}
+
+export DrawCmd GetCmd(DrawList* dl, u64 idx)
+{
+    unsafe
+    {
+        return dl[0].cmds[idx];
+    }
+}
+
+export u8* TextDataPtr(DrawList* dl)
+{
+    if (dl == (DrawList*)0) return (u8*)0;
+    unsafe
+    {
+        return dl[0].textData;
+    }
+}
+
+bool ReserveCmds(DrawList* dl, u64 extra) needs(Ffi)
+{
+    if (dl == (DrawList*)0) return false;
+    unsafe
+    {
+        u64 need = dl[0].cmdLen + extra;
+        if (need <= dl[0].cmdCap) return true;
+        u64 nextCap = 64;
+        if (dl[0].cmdCap > 0)
+        {
+            nextCap = dl[0].cmdCap * 2;
+        }
+        while (nextCap < need)
+        {
+            nextCap = nextCap * 2;
+        }
+        u8* nextPtr = mem::Realloc((u8*)dl[0].cmds, nextCap * sizeof(DrawCmd));
+        if (nextPtr == (u8*)0) return false;
+        dl[0].cmds = (DrawCmd*)nextPtr;
+        dl[0].cmdCap = nextCap;
+        return true;
+    }
+}
+
+bool PushCmd(DrawList* dl, DrawCmd c) needs(Ffi)
+{
+    if (!ReserveCmds(dl, 1)) return false;
+    unsafe
+    {
+        dl[0].cmds[dl[0].cmdLen] = c;
+        dl[0].cmdLen = dl[0].cmdLen + 1;
+    }
+    return true;
+}
+
+bool InternText(DrawList* dl, str text, u32& outOffset) needs(Ffi)
+{
+    if (dl == (DrawList*)0) return false;
+    unsafe
+    {
+        outOffset = (u32)dl[0].textLen;
+        if (text.len == 0) return true;
+        u64 need = dl[0].textLen + text.len;
+        if (need > dl[0].textCap)
+        {
+            u64 nextCap = 512;
+            if (dl[0].textCap > 0)
+            {
+                nextCap = dl[0].textCap * 2;
+            }
+            while (nextCap < need)
+            {
+                nextCap = nextCap * 2;
+            }
+            u8* nextPtr = mem::Realloc(dl[0].textData, nextCap);
+            if (nextPtr == (u8*)0) return false;
+            dl[0].textData = nextPtr;
+            dl[0].textCap = nextCap;
+        }
+        mem::Copy(dl[0].textData + dl[0].textLen, (u8*)text, text.len);
+        dl[0].textLen = need;
+        return true;
+    }
+}
+
+export void AddFillRect(DrawList* dl, RectF r, u32 color) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawFillRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = 0.0, .color = color, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void AddStrokeRect(DrawList* dl, RectF r, u32 color, f32 thickness) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawStrokeRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = thickness, .color = color, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void AddFillRoundedRect(DrawList* dl, RectF r, f32 radius, u32 color) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawFillRoundedRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = 0.0, .color = color, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void AddStrokeRoundedRect(DrawList* dl, RectF r, f32 radius, u32 color, f32 thickness) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawStrokeRoundedRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = thickness, .color = color, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void AddLine(DrawList* dl, f32 x0, f32 y0, f32 x1, f32 y1, u32 color, f32 thickness) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawLine, .align = 0, .flags = 0, .x = x0, .y = y0, .w = x1, .h = y1, .radius = 0.0, .thickness = thickness, .color = color, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void AddFillCircle(DrawList* dl, f32 cx, f32 cy, f32 radius, u32 color) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawFillCircle, .align = 0, .flags = 0, .x = cx, .y = cy, .w = 0.0, .h = 0.0, .radius = radius, .thickness = 0.0, .color = color, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void AddText(DrawList* dl, RectF bounds, str text, u32 color, u8 align, bool bold) needs(Ffi)
+{
+    u32 offset = 0;
+    if (!InternText(dl, text, &offset)) return;
+    u16 flags = 0;
+    if (bold)
+    {
+        flags = 1;
+    }
+    DrawCmd c = { .kind = kDrawText, .align = align, .flags = flags, .x = bounds.x, .y = bounds.y, .w = bounds.w, .h = bounds.h, .radius = 0.0, .thickness = 0.0, .color = color, .textOffset = offset, .textLen = (u32)text.len };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void PushClipRect(DrawList* dl, RectF r) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawClipPush, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = 0.0, .color = 0, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void PopClipRect(DrawList* dl) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawClipPop, .align = 0, .flags = 0, .x = 0.0, .y = 0.0, .w = 0.0, .h = 0.0, .radius = 0.0, .thickness = 0.0, .color = 0, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+test "DrawList emits commands, interns text, and reuses buffers on Clear"
+{
+    DrawList* dl = AllocDrawList();
+    expect (dl != (DrawList*)0);
+    defer FreeDrawList(dl);
+    AddFillRoundedRect(dl, types::MakeRect(0.0, 0.0, 200.0, 100.0), 8.0, types::Rgb(20, 22, 26));
+    AddText(dl, types::MakeRect(12.0, 10.0, 180.0, 24.0), "Hello aicgui", types::Rgb(255, 255, 255), kAlignLeft, true);
+    expect (CmdCount(dl) == 2);
+    DrawCmd txt = GetCmd(dl, 1);
+    expect (txt.kind == kDrawText && txt.textOffset == 0 && txt.textLen == 12 && txt.flags == 1);
+    Clear(dl);
+    expect (CmdCount(dl) == 0);
+}

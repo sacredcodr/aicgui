@@ -1,0 +1,208 @@
+module demo needs(Ffi);
+
+import std::time;
+import std::win::user32;
+import std::win::dwmapi;
+import aicgui::types;
+import aicgui::style;
+import aicgui::ctx;
+import aicgui::widgets;
+import aicgui::win32_gdi;
+
+const u32 kOptDarkTheme = 1;
+
+const u32 kOptVsync = 2;
+
+const u32 kOptLowLatency = 4;
+
+const u32 kOptShowGrid = 8;
+
+struct DemoState
+{
+    i32 activePage;
+    i32 activeTab;
+    u32 options;
+    f32 renderScale;
+    f32 fov;
+    i32 fpsLimit;
+    f32 progress;
+};
+
+DemoState DefaultDemoState()
+{
+    return DemoState{ .activePage = 0, .activeTab = 0, .options = (kOptDarkTheme | kOptVsync) | kOptLowLatency, .renderScale = 100.0, .fov = 103.0, .fpsLimit = 240, .progress = 0.68 };
+}
+
+bool HasOpt(DemoState st, u32 flag)
+{
+    return (st.options & flag) != 0;
+}
+
+void SetOpt(DemoState& st, u32 flag, bool on)
+{
+    if (on)
+    {
+        st.options = st.options | flag;
+    }
+    else
+    {
+        st.options = st.options & ~flag;
+    }
+}
+
+void DrawSidebar(GuiContext& c, DemoState& st, f32 h) needs(Ffi)
+{
+    RectF sideR = types::MakeRect(16.0, 16.0, 188.0, h - 32.0);
+    bool _open = c.BeginPanel("aicgui", sideR);
+    if (widgets::Selectable(&c, "General", st.activePage == 0))
+    {
+        st.activePage = 0;
+    }
+    if (widgets::Selectable(&c, "Display", st.activePage == 1))
+    {
+        st.activePage = 1;
+    }
+    if (widgets::Selectable(&c, "Performance", st.activePage == 2))
+    {
+        st.activePage = 2;
+    }
+    widgets::Separator(&c);
+    bool dark = HasOpt(st, kOptDarkTheme);
+    if (widgets::Toggle(&c, "Dark Theme", &dark))
+    {
+        SetOpt(&st, kOptDarkTheme, dark);
+        if (dark)
+        {
+            c.style = style::DefaultDarkStyle();
+        }
+        else
+        {
+            c.style = style::DefaultLightStyle();
+        }
+    }
+    c.EndPanel();
+}
+
+void DrawActionFooter(GuiContext& c, DemoState& st) needs(Ffi)
+{
+    widgets::Separator(&c);
+    widgets::ProgressBar(&c, "Frame Budget", st.progress);
+    c.Spacing(6.0);
+    if (widgets::AccentButton(&c, "Apply", 110.0))
+    {
+        st.progress = types::ClampF32(st.progress + 0.08, 0.1, 1.0);
+    }
+    c.SameLine();
+    if (widgets::Button(&c, "Reset", 110.0))
+    {
+        st = DefaultDemoState();
+        c.style = style::DefaultDarkStyle();
+    }
+}
+
+void DrawGeneralPage(GuiContext& c, DemoState& st) needs(Ffi)
+{
+    if (widgets::TabPill(&c, "Controls", st.activeTab == 0, 96.0))
+    {
+        st.activeTab = 0;
+    }
+    c.SameLine();
+    if (widgets::TabPill(&c, "Layout", st.activeTab == 1, 96.0))
+    {
+        st.activeTab = 1;
+    }
+    widgets::Separator(&c);
+    c.BeginColumns(2);
+    widgets::SectionHeader(&c, "Pipeline");
+    bool vsync = HasOpt(st, kOptVsync);
+    if (widgets::Toggle(&c, "VSync", &vsync))
+    {
+        SetOpt(&st, kOptVsync, vsync);
+    }
+    bool lowLat = HasOpt(st, kOptLowLatency);
+    if (widgets::Toggle(&c, "Low Latency", &lowLat))
+    {
+        SetOpt(&st, kOptLowLatency, lowLat);
+    }
+    bool grid = HasOpt(st, kOptShowGrid);
+    if (widgets::Checkbox(&c, "Debug Grid", &grid))
+    {
+        SetOpt(&st, kOptShowGrid, grid);
+    }
+    c.NextColumn();
+    widgets::SectionHeader(&c, "Tuning");
+    bool _s = widgets::SliderF32(&c, "Render Scale", &st.renderScale, 50.0, 200.0);
+    bool _f = widgets::SliderF32(&c, "Field of View", &st.fov, 60.0, 120.0);
+    bool _c = widgets::SliderI32(&c, "FPS Limit", &st.fpsLimit, 60, 500);
+    c.EndColumns();
+    DrawActionFooter(&c, &st);
+}
+
+void DrawMainContent(GuiContext& c, DemoState& st, f32 w, f32 h) needs(Ffi)
+{
+    RectF mainR = types::MakeRect(220.0, 16.0, w - 236.0, h - 32.0);
+    str title = "General";
+    if (st.activePage == 1)
+    {
+        title = "Display";
+    }
+    else
+    if (st.activePage == 2)
+    {
+        title = "Performance";
+    }
+    bool _open = c.BeginPanel(title, mainR);
+    DrawGeneralPage(&c, &st);
+    c.EndPanel();
+}
+
+export i32 main() needs(Ffi)
+{
+    u8* hwnd = win32_gdi::CreateAppWindow("aicgui - Native Immediate-Mode UI", 860, 540);
+    if (hwnd == (u8*)0) return 1;
+    defer user32::Destroy(hwnd);
+    Surface surf = win32_gdi::CreateSurface(860, 540);
+    defer win32_gdi::FreeSurface(&surf);
+    GuiContext c = ctx::NewContext();
+    defer c.Free();
+    DemoState st = DefaultDemoState();
+    InputState inp = ctx::EmptyInput(860.0, 540.0);
+    bool lastDark = HasOpt(st, kOptDarkTheme);
+    while (win32_gdi::PumpInput(hwnd, &inp, 0.016))
+    {
+        if (inp.viewportW > 0.0 && inp.viewportH > 0.0)
+        {
+            win32_gdi::ResizeSurface(&surf, (i32)inp.viewportW, (i32)inp.viewportH);
+            c.BeginFrame(inp);
+            DrawSidebar(&c, &st, inp.viewportH);
+            DrawMainContent(&c, &st, inp.viewportW, inp.viewportH);
+            c.EndFrame();
+            bool curDark = HasOpt(st, kOptDarkTheme);
+            if (curDark != lastDark)
+            {
+                bool _dk = dwmapi::SetDarkTitleBar(hwnd, curDark);
+                lastDark = curDark;
+            }
+            win32_gdi::RenderDrawList(&surf, c.draw);
+            win32_gdi::Present(&surf, hwnd);
+        }
+        time::SleepMs(16);
+    }
+    return 0;
+}
+
+test "Demo frame builds cleanly into offscreen surface"
+{
+    Surface surf = win32_gdi::CreateSurface(860, 540);
+    defer win32_gdi::FreeSurface(&surf);
+    GuiContext c = ctx::NewContext();
+    defer c.Free();
+    DemoState st = DefaultDemoState();
+    InputState inp = ctx::EmptyInput(860.0, 540.0);
+    c.BeginFrame(inp);
+    DrawSidebar(&c, &st, 540.0);
+    DrawMainContent(&c, &st, 860.0, 540.0);
+    c.EndFrame();
+    win32_gdi::RenderDrawList(&surf, c.draw);
+    expect (draw::CmdCount(c.draw) > 25);
+}

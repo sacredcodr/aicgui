@@ -1,0 +1,49 @@
+module aicgui::style;
+
+import aicgui::types;
+
+/// Visual theme and layout metrics for aicgui (packed 0xAARRGGBB colors).
+export struct Style
+{
+    u32 bgCanvas;
+    u32 bgPanel;
+    u32 bgControl;
+    u32 bgControlHover;
+    u32 bgControlActive;
+    u32 borderHairline;
+    u32 accent;
+    u32 accentHover;
+    u32 textPrimary;
+    u32 textMuted;
+    u32 textOnAccent;
+    u32 trackOff;
+    u32 knob;
+    f32 panelPadding;
+    f32 rowHeight;
+    f32 rowGap;
+    f32 colGap;
+    f32 panelRadius;
+    f32 controlRadius;
+    f32 fontSize;
+    f32 indentWidth;
+};
+
+/// Calm dark obsidian utility theme with single-accent discipline.
+export Style DefaultDarkStyle()
+{
+    return Style{ .bgCanvas = types::Rgb(14, 15, 18), .bgPanel = types::Rgb(21, 23, 28), .bgControl = types::Rgb(30, 33, 40), .bgControlHover = types::Rgb(39, 43, 52), .bgControlActive = types::Rgb(48, 53, 64), .borderHairline = types::Rgba(255, 255, 255, 20), .accent = types::Rgb(79, 140, 255), .accentHover = types::Rgb(102, 156, 255), .textPrimary = types::Rgb(236, 240, 246), .textMuted = types::Rgb(146, 154, 168), .textOnAccent = types::Rgb(255, 255, 255), .trackOff = types::Rgb(48, 52, 62), .knob = types::Rgb(242, 245, 250), .panelPadding = 16.0, .rowHeight = 32.0, .rowGap = 6.0, .colGap = 14.0, .panelRadius = 8.0, .controlRadius = 5.0, .fontSize = 15.0, .indentWidth = 16.0 };
+}
+
+/// Clean high-contrast light utility theme.
+export Style DefaultLightStyle()
+{
+    return Style{ .bgCanvas = types::Rgb(242, 244, 248), .bgPanel = types::Rgb(255, 255, 255), .bgControl = types::Rgb(236, 239, 244), .bgControlHover = types::Rgb(226, 230, 238), .bgControlActive = types::Rgb(214, 220, 230), .borderHairline = types::Rgba(15, 23, 42, 24), .accent = types::Rgb(37, 99, 235), .accentHover = types::Rgb(59, 130, 246), .textPrimary = types::Rgb(18, 22, 30), .textMuted = types::Rgb(100, 110, 126), .textOnAccent = types::Rgb(255, 255, 255), .trackOff = types::Rgb(203, 210, 222), .knob = types::Rgb(255, 255, 255), .panelPadding = 16.0, .rowHeight = 32.0, .rowGap = 6.0, .colGap = 14.0, .panelRadius = 8.0, .controlRadius = 5.0, .fontSize = 15.0, .indentWidth = 16.0 };
+}
+
+test "DefaultDarkStyle and DefaultLightStyle metrics"
+{
+    Style dark = DefaultDarkStyle();
+    Style light = DefaultLightStyle();
+    expect (dark.rowHeight == 32.0 && types::ColorR(dark.bgCanvas) < types::ColorR(dark.bgPanel));
+    expect (types::ColorR(light.bgPanel) > types::ColorR(light.bgCanvas) && types::ColorR(light.textPrimary) < 30);
+}
