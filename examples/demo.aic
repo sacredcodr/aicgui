@@ -39,6 +39,10 @@ struct DemoState
     f32 accentA;
     f32 colorPopX;
     f32 colorPopY;
+    f32 ddPopX;
+    f32 ddPopY;
+    f32 vsPopX;
+    f32 vsPopY;
     i32 fpsLimit;
     f32 progress;
     f32 scrollY;
@@ -97,6 +101,10 @@ DemoState DefaultDemoState()
     st.accentA = 1.0;
     st.colorPopX = 360.0;
     st.colorPopY = 240.0;
+    st.ddPopX = 360.0;
+    st.ddPopY = 140.0;
+    st.vsPopX = 280.0;
+    st.vsPopY = 180.0;
     st.fpsLimit = 240;
     st.progress = 0.68;
     st.scrollY = 0.0;
@@ -199,12 +207,14 @@ void DrawActionFooter(GuiContext& c, DemoState& st) needs(Ffi)
     if (widgets::AccentButton(&c, "Apply", 110.0))
     {
         st.progress = types::ClampF32(st.progress + 0.08, 0.1, 1.0);
+        c.ShowToast("Settings applied", 1.8);
     }
     c.SameLine();
     if (widgets::Button(&c, "Reset", 110.0))
     {
         st = DefaultDemoState();
         c.style = style::DefaultDarkStyle();
+        c.ShowToast("Defaults restored", 1.8);
     }
 }
 
@@ -213,9 +223,14 @@ void DrawGeneralColumns(GuiContext& c, DemoState& st) needs(Ffi)
     c.BeginColumns(2);
     widgets::SectionHeader(&c, "Pipeline");
     bool vsync = HasOpt(st, kOptVsync);
-    if (widgets::Toggle(&c, "VSync", &vsync))
+    bool openVs = false;
+    if (widgets::ToggleWithSettings(&c, "VSync", &vsync, &openVs, &st.vsPopX, &st.vsPopY))
     {
         SetOpt(&st, kOptVsync, vsync);
+    }
+    if (openVs)
+    {
+        c.OpenPopup(types::HashId(0, "vsync_opts_popup"));
     }
     bool lowLat = HasOpt(st, kOptLowLatency);
     if (widgets::Toggle(&c, "Low Latency", &lowLat))
@@ -344,10 +359,9 @@ void DrawDisplayPage(GuiContext& c, DemoState& st) needs(Ffi)
     {
         aaLbl = "MSAA 4x";
     }
-    i32 dAa = widgets::CycleSelector(&c, "Anti-Aliasing", aaLbl);
-    if (dAa != 0)
+    if (widgets::DropdownButton(&c, "Anti-Aliasing", aaLbl, &st.ddPopX, &st.ddPopY))
     {
-        st.aaMode = (st.aaMode + dAa + 4) % 4;
+        c.OpenPopup(types::HashId(0, "aa_dropdown_popup"));
     }
     str wmLbl = "Fullscreen";
     if (st.windowMode == 0)
@@ -487,6 +501,60 @@ void DrawCanvasGrid(GuiContext& c, f32 w, f32 h) needs(Ffi)
     }
 }
 
+void DrawAaDropdownPopup(GuiContext& c, DemoState& st) needs(Ffi)
+{
+    u64 aaId = types::HashId(0, "aa_dropdown_popup");
+    if (!c.BeginPopup(aaId, types::MakeRect(st.ddPopX, st.ddPopY, 152.0, 172.0))) return;
+    if (widgets::Selectable(&c, "Off#aa0", st.aaMode == 0))
+    {
+        st.aaMode = 0;
+        c.ClosePopup();
+        c.ShowToast("Anti-Aliasing: Off", 1.4);
+    }
+    if (widgets::Selectable(&c, "FXAA#aa1", st.aaMode == 1))
+    {
+        st.aaMode = 1;
+        c.ClosePopup();
+        c.ShowToast("Anti-Aliasing: FXAA", 1.4);
+    }
+    if (widgets::Selectable(&c, "MSAA 4x#aa2", st.aaMode == 2))
+    {
+        st.aaMode = 2;
+        c.ClosePopup();
+        c.ShowToast("Anti-Aliasing: MSAA 4x", 1.4);
+    }
+    if (widgets::Selectable(&c, "MSAA 8x#aa3", st.aaMode == 3))
+    {
+        st.aaMode = 3;
+        c.ClosePopup();
+        c.ShowToast("Anti-Aliasing: MSAA 8x", 1.4);
+    }
+    c.EndPanel();
+}
+
+void DrawActivePopups(GuiContext& c, DemoState& st) needs(Ffi)
+{
+    u64 colId = types::HashId(0, "accent_color_popup");
+    u32 picked = c.style.accent;
+    if (widgets::ColorPickerPopup(&c, colId, st.colorPopX, st.colorPopY, "Accent Color", &st.accentH, &st.accentS, &st.accentV, &st.accentA, &picked))
+    {
+        c.style.accent = types::WithAlpha(picked, 255);
+        c.style.accentHover = types::HsvToRgb(st.accentH, types::MaxF32(0.0, st.accentS - 0.1), types::MinF32(1.0, st.accentV + 0.08), 255);
+    }
+    DrawAaDropdownPopup(&c, &st);
+    u64 vsId = types::HashId(0, "vsync_opts_popup");
+    if (c.BeginPopup(vsId, types::MakeRect(st.vsPopX, st.vsPopY, 224.0, 118.0)))
+    {
+        bool lowLat = HasOpt(st, kOptLowLatency);
+        if (widgets::Toggle(&c, "Reflex Low Latency", &lowLat))
+        {
+            SetOpt(&st, kOptLowLatency, lowLat);
+        }
+        bool _fl = widgets::SliderI32(&c, "Sync Cap", &st.fpsLimit, 60, 500);
+        c.EndPanel();
+    }
+}
+
 void RenderCurrentFrame(u8* hwnd, Surface& surf, GuiContext& c, DemoState& st, InputState inp) needs(Ffi)
 {
     if (inp.viewportW <= 0.0 || inp.viewportH <= 0.0) return;
@@ -499,13 +567,7 @@ void RenderCurrentFrame(u8* hwnd, Surface& surf, GuiContext& c, DemoState& st, I
     st.progress = types::ClampF32(st.renderScale / 200.0, 0.1, 1.0);
     DrawSidebar(&c, &st, inp.viewportH);
     DrawMainContent(&c, &st, inp.viewportW, inp.viewportH);
-    u64 popId = types::HashId(0, "accent_color_popup");
-    u32 picked = c.style.accent;
-    if (widgets::ColorPickerPopup(&c, popId, st.colorPopX, st.colorPopY, "Accent Color", &st.accentH, &st.accentS, &st.accentV, &st.accentA, &picked))
-    {
-        c.style.accent = types::WithAlpha(picked, 255);
-        c.style.accentHover = types::HsvToRgb(st.accentH, types::MaxF32(0.0, st.accentS - 0.1), types::MinF32(1.0, st.accentV + 0.08), 255);
-    }
+    DrawActivePopups(&c, &st);
     c.EndFrame();
     st.lastCmdCount = draw::CmdCount(c.draw);
     for (k in 0..<15)
@@ -564,7 +626,7 @@ export i32 main() needs(Ffi)
     }
     win32_gdi::SetPaintCallback((u8*)LivePaintCallback);
     defer win32_gdi::SetPaintCallback((u8*)0);
-    while (win32_gdi::PumpInput(hwnd, &inp, 0.016))
+    while (win32_gdi::PumpInputAnimated(hwnd, &inp, c.IsAnimating()))
     {
         RenderCurrentFrame(hwnd, &surf, &c, &st, inp);
     }

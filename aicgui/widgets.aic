@@ -2,6 +2,7 @@ module aicgui::widgets needs(Ffi);
 
 import aicgui::types;
 import aicgui::draw;
+import aicgui::anim;
 import aicgui::ctx;
 
 /// Formats a signed 32-bit integer into `out` and returns bytes written.
@@ -137,7 +138,7 @@ export void KeyValueRow(GuiContext& c, str key, str value) needs(Ffi)
     draw::AddText(c.draw, rightR, value, c.style.textPrimary, draw::kAlignRight, false);
 }
 
-/// Neutral surface button. Returns true on click release inside bounds.
+/// Neutral surface button with smooth hover/press animation.
 export bool Button(GuiContext& c, str label, f32 width) needs(Ffi)
 {
     u64 id = c.NextId(label);
@@ -145,23 +146,24 @@ export bool Button(GuiContext& c, str label, f32 width) needs(Ffi)
     bool hovered = false;
     bool held = false;
     bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
-    u32 bg = c.style.bgControl;
+    f32 ht = 0.0;
+    if (hovered)
+    {
+        ht = 1.0;
+    }
+    f32 hAnim = c.Animate(id, ht, 18.0);
+    u32 bg = anim::LerpColor(c.style.bgControl, c.style.bgControlHover, hAnim);
     if (held)
     {
         bg = c.style.bgControlActive;
     }
-    else
-    if (hovered)
-    {
-        bg = c.style.bgControlHover;
-    }
     draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, bg);
     draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
-    draw::AddText(c.draw, r, label, c.style.textPrimary, draw::kAlignCenter, false);
+    draw::AddLabelText(c.draw, r, label, c.style.textPrimary, draw::kAlignCenter, false);
     return clicked;
 }
 
-/// Primary action button using the theme's single accent color.
+/// Primary action button using the theme's single accent color with smooth hover fade.
 export bool AccentButton(GuiContext& c, str label, f32 width) needs(Ffi)
 {
     u64 id = c.NextId(label);
@@ -169,17 +171,31 @@ export bool AccentButton(GuiContext& c, str label, f32 width) needs(Ffi)
     bool hovered = false;
     bool held = false;
     bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
-    u32 bg = c.style.accent;
+    f32 ht = 0.0;
     if (hovered && !held)
     {
-        bg = c.style.accentHover;
+        ht = 1.0;
     }
+    f32 hAnim = c.Animate(id, ht, 18.0);
+    u32 bg = anim::LerpColor(c.style.accent, c.style.accentHover, hAnim);
     draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, bg);
-    draw::AddText(c.draw, r, label, c.style.textOnAccent, draw::kAlignCenter, true);
+    draw::AddLabelText(c.draw, r, label, c.style.textOnAccent, draw::kAlignCenter, true);
     return clicked;
 }
 
-/// Compact single-line toggle switch row (label left, pill switch right).
+void DrawTogglePill(GuiContext& c, u64 id, RectF sw, bool value) needs(Ffi)
+{
+    f32 target = 0.0;
+    if (value)
+    {
+        target = 1.0;
+    }
+    f32 t = types::ClampF32(c.Spring(id, target, 24.0), 0.0, 1.0);
+    draw::AddFillRoundedRect(c.draw, sw, 10.0, anim::LerpColor(c.style.trackOff, c.style.accent, t));
+    draw::AddFillCircle(c.draw, (sw.x + 10.0) + (t * (sw.w - 20.0)), sw.y + (sw.h * 0.5), 7.0, c.style.knob);
+}
+
+/// Compact single-line toggle switch row with spring-animated knob & color morph.
 export bool Toggle(GuiContext& c, str label, bool& value) needs(Ffi)
 {
     u64 id = c.NextId(label);
@@ -191,24 +207,21 @@ export bool Toggle(GuiContext& c, str label, bool& value) needs(Ffi)
     {
         value = !value;
     }
+    f32 hoverT = 0.0;
     if (hovered)
     {
-        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+        hoverT = 1.0;
+    }
+    f32 hAnim = c.Animate(types::HashId(id, "hov"), hoverT, 18.0);
+    if (hAnim > 0.02)
+    {
+        u8 ha = (u8)types::ClampI32((i32)(hAnim * 255.0), 0, 255);
+        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, types::WithAlpha(c.style.bgControl, ha));
     }
     RectF textR = types::MakeRect(r.x + 6.0, r.y, r.w - 52.0, r.h);
-    draw::AddText(c.draw, textR, label, c.style.textPrimary, draw::kAlignLeft, false);
-    f32 swW = 36.0;
-    f32 swH = 20.0;
-    RectF sw = types::MakeRect((r.Right() - swW) - 4.0, r.y + ((r.h - swH) * 0.5), swW, swH);
-    u32 track = c.style.trackOff;
-    f32 knobX = sw.x + 10.0;
-    if (value)
-    {
-        track = c.style.accent;
-        knobX = sw.Right() - 10.0;
-    }
-    draw::AddFillRoundedRect(c.draw, sw, 10.0, track);
-    draw::AddFillCircle(c.draw, knobX, sw.y + (swH * 0.5), 7.0, c.style.knob);
+    draw::AddLabelText(c.draw, textR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    RectF sw = types::MakeRect((r.Right() - 36.0) - 4.0, r.y + ((r.h - 20.0) * 0.5), 36.0, 20.0);
+    DrawTogglePill(&c, id, sw, value);
     return clicked;
 }
 
@@ -451,17 +464,18 @@ bool SliderDragValue(GuiContext& c, u64 id, RectF r, f32& value, f32 minVal, f32
     return true;
 }
 
-void DrawSliderVisual(GuiContext& c, RectF r, str label, str valStr, f32 frac) needs(Ffi)
+void DrawSliderVisual(GuiContext& c, u64 id, RectF r, str label, str valStr, f32 frac) needs(Ffi)
 {
+    f32 smoothFrac = types::ClampF32(c.Animate(types::HashId(id, "fill"), frac, 22.0), 0.0, 1.0);
     draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
-    if (frac > 0.0)
+    if (smoothFrac > 0.005)
     {
-        RectF fillR = types::MakeRect(r.x, r.y, r.w * frac, r.h);
-        draw::AddFillRoundedRect(c.draw, fillR, c.style.controlRadius, types::WithAlpha(c.style.accent, 165));
+        RectF fillR = types::MakeRect(r.x, r.y, r.w * smoothFrac, r.h);
+        draw::AddFillRoundedRect(c.draw, fillR, c.style.controlRadius, types::WithAlpha(c.style.accent, 175));
     }
     draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
     RectF lblR = types::MakeRect(r.x + 10.0, r.y, r.w - 70.0, r.h);
-    draw::AddText(c.draw, lblR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    draw::AddLabelText(c.draw, lblR, label, c.style.textPrimary, draw::kAlignLeft, false);
     RectF valR = types::MakeRect(r.x, r.y, r.w - 10.0, r.h);
     draw::AddText(c.draw, valR, valStr, c.style.textPrimary, draw::kAlignRight, false);
 }
@@ -482,7 +496,7 @@ export bool SliderF32(GuiContext& c, str label, f32& value, f32 minVal, f32 maxV
     u64 n = FormatF32Tenths(value, &numBuf);
     unsafe
     {
-        DrawSliderVisual(&c, r, label, mem::Str((u8*)numBuf, n), frac);
+        DrawSliderVisual(&c, id, r, label, mem::Str((u8*)numBuf, n), frac);
     }
     return changed;
 }
@@ -520,18 +534,19 @@ export bool SliderI32(GuiContext& c, str label, i32& value, i32 minVal, i32 maxV
     u64 n = FormatI32(value, &numBuf);
     unsafe
     {
-        DrawSliderVisual(&c, r, label, mem::Str((u8*)numBuf, n), frac);
+        DrawSliderVisual(&c, id, r, label, mem::Str((u8*)numBuf, n), frac);
     }
     return changed;
 }
 
-/// Clean horizontal progress bar with inline label.
+/// Clean horizontal progress bar with smooth animated fill.
 export void ProgressBar(GuiContext& c, str label, f32 fraction) needs(Ffi)
 {
+    u64 id = c.NextId(label);
     RectF r = c.NextItemRect(0.0, 26.0);
-    f32 f = types::ClampF32(fraction, 0.0, 1.0);
+    f32 f = types::ClampF32(c.Animate(id, types::ClampF32(fraction, 0.0, 1.0), 16.0), 0.0, 1.0);
     draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
-    if (f > 0.0)
+    if (f > 0.005)
     {
         RectF fillR = types::MakeRect(r.x, r.y, r.w * f, r.h);
         draw::AddFillRoundedRect(c.draw, fillR, c.style.controlRadius, c.style.accent);
@@ -539,11 +554,11 @@ export void ProgressBar(GuiContext& c, str label, f32 fraction) needs(Ffi)
     draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
     if (label.len > 0)
     {
-        draw::AddText(c.draw, r, label, c.style.textPrimary, draw::kAlignCenter, false);
+        draw::AddLabelText(c.draw, r, label, c.style.textPrimary, draw::kAlignCenter, false);
     }
 }
 
-/// Selectable list / sidebar navigation row.
+/// Selectable list / sidebar navigation row with smooth hover fade.
 export bool Selectable(GuiContext& c, str label, bool selected) needs(Ffi)
 {
     u64 id = c.NextId(label);
@@ -551,14 +566,21 @@ export bool Selectable(GuiContext& c, str label, bool selected) needs(Ffi)
     bool hovered = false;
     bool held = false;
     bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    f32 ht = 0.0;
+    if (hovered && !selected)
+    {
+        ht = 1.0;
+    }
+    f32 hAnim = c.Animate(id, ht, 18.0);
     if (selected)
     {
-        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, types::WithAlpha(c.style.accent, 42));
+        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, types::WithAlpha(c.style.accent, 44));
     }
     else
-    if (hovered)
+    if (hAnim > 0.02)
     {
-        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+        u8 ha = (u8)types::ClampI32((i32)(hAnim * 255.0), 0, 255);
+        draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, types::WithAlpha(c.style.bgControl, ha));
     }
     u32 tc = c.style.textMuted;
     if (selected || hovered)
@@ -566,11 +588,11 @@ export bool Selectable(GuiContext& c, str label, bool selected) needs(Ffi)
         tc = c.style.textPrimary;
     }
     RectF textR = types::MakeRect(r.x + 10.0, r.y, r.w - 16.0, r.h);
-    draw::AddText(c.draw, textR, label, tc, draw::kAlignLeft, selected);
+    draw::AddLabelText(c.draw, textR, label, tc, draw::kAlignLeft, selected);
     return clicked;
 }
 
-/// Compact pill sub-tab (pair with `c.SameLine()` for a horizontal strip).
+/// Compact pill sub-tab with smooth active/hover color morph.
 export bool TabPill(GuiContext& c, str label, bool active, f32 width) needs(Ffi)
 {
     u64 id = c.NextId(label);
@@ -578,19 +600,24 @@ export bool TabPill(GuiContext& c, str label, bool active, f32 width) needs(Ffi)
     bool hovered = false;
     bool held = false;
     bool clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+    f32 actT = 0.0;
     if (active)
     {
-        draw::AddFillRoundedRect(c.draw, r, 6.0, c.style.accent);
-        draw::AddText(c.draw, r, label, c.style.textOnAccent, draw::kAlignCenter, true);
+        actT = 1.0;
+    }
+    f32 aAnim = c.Animate(id, actT, 18.0);
+    if (aAnim > 0.02)
+    {
+        u8 aa = (u8)types::ClampI32((i32)(aAnim * 255.0), 0, 255);
+        draw::AddFillRoundedRect(c.draw, r, 6.0, types::WithAlpha(c.style.accent, aa));
     }
     else
+    if (hovered)
     {
-        if (hovered)
-        {
-            draw::AddFillRoundedRect(c.draw, r, 6.0, c.style.bgControl);
-        }
-        draw::AddText(c.draw, r, label, c.style.textMuted, draw::kAlignCenter, false);
+        draw::AddFillRoundedRect(c.draw, r, 6.0, c.style.bgControl);
     }
+    u32 tc = anim::LerpColor(c.style.textMuted, c.style.textOnAccent, aAnim);
+    draw::AddLabelText(c.draw, r, label, tc, draw::kAlignCenter, active);
     return clicked;
 }
 
@@ -1043,6 +1070,78 @@ export bool ColorPickerHsv(GuiContext& c, str label, f32& hue, f32& sat, f32& va
 {
     f32 a = 1.0;
     return ColorPickerRgba(&c, label, &hue, &sat, &val, &a, &outColor);
+}
+
+/// Compact single-line toggle row with an inline `...` settings popover trigger.
+export bool ToggleWithSettings(GuiContext& c, str label, bool& value, bool& outOpenSettings, f32& outAx, f32& outAy) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    u64 gearId = types::HashId(id, "opts");
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    f32 swW = 36.0;
+    f32 swH = 20.0;
+    RectF sw = types::MakeRect((r.Right() - swW) - 4.0, r.y + ((r.h - swH) * 0.5), swW, swH);
+    RectF gearR = types::MakeRect(sw.x - 28.0, r.y + 4.0, 22.0, r.h - 8.0);
+    bool gHov = false;
+    bool gHeld = false;
+    outOpenSettings = ButtonBehavior(&c, gearId, gearR, &gHov, &gHeld);
+    if (outOpenSettings)
+    {
+        outAx = gearR.Right() - 220.0;
+        outAy = gearR.Bottom() + 6.0;
+    }
+    bool hovered = false;
+    bool held = false;
+    bool clicked = false;
+    if (!gHov)
+    {
+        clicked = ButtonBehavior(&c, id, r, &hovered, &held);
+        if (clicked)
+        {
+            value = !value;
+        }
+    }
+    RectF textR = types::MakeRect(r.x + 6.0, r.y, r.w - 82.0, r.h);
+    draw::AddLabelText(c.draw, textR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    u32 gCol = c.style.textMuted;
+    if (gHov)
+    {
+        draw::AddFillRoundedRect(c.draw, gearR, 4.0, c.style.bgControlHover);
+        gCol = c.style.textPrimary;
+    }
+    draw::AddText(c.draw, gearR, "...", gCol, draw::kAlignCenter, true);
+    DrawTogglePill(&c, id, sw, value);
+    return clicked;
+}
+
+/// Compact dropdown selector pill that triggers a floating option list popup.
+export bool DropdownButton(GuiContext& c, str label, str currentText, f32& outAx, f32& outAy) needs(Ffi)
+{
+    u64 id = c.NextId(label);
+    RectF r = c.NextItemRect(0.0, c.style.rowHeight);
+    f32 pillW = 124.0;
+    RectF pillR = types::MakeRect((r.Right() - pillW) - 2.0, r.y + 3.0, pillW, r.h - 6.0);
+    bool hovered = false;
+    bool held = false;
+    bool clicked = ButtonBehavior(&c, id, pillR, &hovered, &held);
+    RectF lblR = types::MakeRect(r.x + 6.0, r.y, (r.w - pillW) - 14.0, r.h);
+    draw::AddLabelText(c.draw, lblR, label, c.style.textPrimary, draw::kAlignLeft, false);
+    f32 ht = 0.0;
+    if (hovered)
+    {
+        ht = 1.0;
+    }
+    u32 bg = anim::LerpColor(c.style.bgControl, c.style.bgControlHover, c.Animate(id, ht, 18.0));
+    draw::AddFillRoundedRect(c.draw, pillR, c.style.controlRadius, bg);
+    draw::AddStrokeRoundedRect(c.draw, pillR, c.style.controlRadius, c.style.borderHairline, 1.0);
+    draw::AddText(c.draw, types::MakeRect(pillR.x + 8.0, pillR.y, pillR.w - 24.0, pillR.h), currentText, c.style.textPrimary, draw::kAlignLeft, false);
+    draw::AddText(c.draw, types::MakeRect(pillR.Right() - 18.0, pillR.y, 14.0, pillR.h), "v", c.style.textMuted, draw::kAlignCenter, false);
+    if (clicked)
+    {
+        outAx = pillR.x;
+        outAy = pillR.Bottom() + 4.0;
+    }
+    return clicked;
 }
 
 /// Compact single-line color swatch button; returns true only when clicking the swatch chip.

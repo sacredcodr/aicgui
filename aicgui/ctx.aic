@@ -1,8 +1,10 @@
 module aicgui::ctx needs(Ffi);
 
+import std::mem;
 import aicgui::types;
 import aicgui::style;
 import aicgui::draw;
+import aicgui::anim;
 
 export const u32 kBtnLeftDown = 1;
 
@@ -93,6 +95,7 @@ export struct GuiContext
     InputState input;
     LayoutState layout;
     DrawList* draw;
+    AnimPool* animPool;
     u64 hotId;
     u64 activeId;
     u64 focusId;
@@ -105,6 +108,10 @@ export struct GuiContext
     u64 frameCount;
     u8[128] tooltipBuf;
     u64 tooltipLen;
+    u8[96] toastBuf;
+    u64 toastLen;
+    f32 toastTimer;
+    f32 toastDuration;
 };
 
 export bool GuiContext::LeftDown(&self)
@@ -168,6 +175,7 @@ export GuiContext NewContext() needs(Ffi)
     c.input = EmptyInput(800.0, 600.0);
     c.layout = EmptyLayout();
     c.draw = draw::AllocDrawList();
+    c.animPool = (AnimPool*)mem::AllocZeroed(sizeof(AnimPool));
     c.hotId = 0;
     c.activeId = 0;
     c.focusId = 0;
@@ -179,6 +187,9 @@ export GuiContext NewContext() needs(Ffi)
     c.idSeed = 0;
     c.frameCount = 0;
     c.tooltipLen = 0;
+    c.toastLen = 0;
+    c.toastTimer = 0.0;
+    c.toastDuration = 2.0;
     return c;
 }
 
@@ -186,6 +197,59 @@ export void GuiContext::Free(&self) needs(Ffi)
 {
     draw::FreeDrawList(self.draw);
     self.draw = (DrawList*)0;
+    if (self.animPool != (AnimPool*)0)
+    {
+        mem::Free((u8*)self.animPool);
+        self.animPool = (AnimPool*)0;
+    }
+}
+
+export f32 GuiContext::Animate(&self, u64 id, f32 target, f32 speed)
+{
+    if (self.animPool == (AnimPool*)0) return target;
+    unsafe
+    {
+        return self.animPool[0].Approach(id, target, speed, self.input.dt);
+    }
+}
+
+export f32 GuiContext::Spring(&self, u64 id, f32 target, f32 stiffness)
+{
+    if (self.animPool == (AnimPool*)0) return target;
+    unsafe
+    {
+        return self.animPool[0].Spring(id, target, stiffness, self.input.dt);
+    }
+}
+
+export bool GuiContext::IsAnimating(&self)
+{
+    if (self.toastTimer > 0.0) return true;
+    if (self.animPool == (AnimPool*)0) return false;
+    unsafe
+    {
+        return self.animPool[0].IsAnimating();
+    }
+}
+
+/// Triggers an animated bottom-right toast notification for `durationSec` seconds.
+export void GuiContext::ShowToast(&self, str msg, f32 durationSec)
+{
+    u64 n = msg.len;
+    if (n > 95)
+    {
+        n = 95;
+    }
+    for (i in 0..<n)
+    {
+        if (i < msg.len)
+        {
+            self.toastBuf[i] = msg[i];
+        }
+    }
+    self.toastLen = n;
+    self.toastDuration = types::MaxF32(0.5, durationSec);
+    self.toastTimer = self.toastDuration;
 }
 
 @overflow(wrap)
@@ -193,6 +257,13 @@ export void GuiContext::BeginFrame(&self, InputState inp) needs(Ffi)
 {
     self.input = inp;
     draw::Clear(self.draw);
+    if (self.animPool != (AnimPool*)0)
+    {
+        unsafe
+        {
+            self.animPool[0].BeginFrame();
+        }
+    }
     self.hotId = 0;
     self.idSeed = 0;
     self.tooltipLen = 0;
@@ -245,9 +316,38 @@ void DrawDeferredTooltip(GuiContext& c) needs(Ffi)
     }
 }
 
+void DrawActiveToast(GuiContext& c) needs(Ffi)
+{
+    if (c.toastTimer <= 0.0 || c.toastLen == 0) return;
+    c.toastTimer = c.toastTimer - c.input.dt;
+    if (c.toastTimer <= 0.0)
+    {
+        c.toastTimer = 0.0;
+        return;
+    }
+    f32 elapsed = c.toastDuration - c.toastTimer;
+    f32 fadeIn = anim::EaseOutCubic(types::ClampF32(elapsed / 0.18, 0.0, 1.0));
+    f32 fadeOut = types::ClampF32(c.toastTimer / 0.25, 0.0, 1.0);
+    f32 vis = types::MinF32(fadeIn, fadeOut);
+    f32 w = ((f32)c.toastLen * 7.6) + 28.0;
+    f32 h = 34.0;
+    f32 x = (c.input.viewportW - w) - 20.0;
+    f32 y = ((c.input.viewportH - h) - 20.0) + ((1.0 - fadeIn) * 14.0);
+    u8 a = (u8)types::ClampI32((i32)((vis * 245.0) + 0.5), 0, 255);
+    RectF r = types::MakeRect(x, y, w, h);
+    draw::AddFillRoundedRect(c.draw, r, 6.0, types::WithAlpha(c.style.bgPanel, a));
+    draw::AddStrokeRoundedRect(c.draw, r, 6.0, types::WithAlpha(c.style.accent, a), 1.0);
+    unsafe
+    {
+        str msg = mem::Str((u8*)c.toastBuf, c.toastLen);
+        draw::AddText(c.draw, r, msg, types::WithAlpha(c.style.textPrimary, a), draw::kAlignCenter, false);
+    }
+}
+
 export void GuiContext::EndFrame(&self) needs(Ffi)
 {
     DrawDeferredTooltip(&self);
+    DrawActiveToast(&self);
     if (!self.LeftDown())
     {
         self.activeId = 0;

@@ -1,0 +1,165 @@
+module aicgui::anim;
+
+import aicgui::types;
+
+const u64 kAnimSlots = 256;
+
+/// One slot in the fixed-capacity zero-alloc animation table.
+struct AnimSlot
+{
+    u64 id;
+    f32 value;
+    f32 velocity;
+};
+
+/// Zero-alloc fixed-capacity open-addressed animation state pool.
+export struct AnimPool
+{
+    AnimSlot[256] slots;
+    u32 activeCount;
+};
+
+export AnimPool NewAnimPool()
+{
+    AnimPool p;
+    p.activeCount = 0;
+    for (i in 0..<kAnimSlots)
+    {
+        p.slots[i] = AnimSlot{ .id = 0, .value = 0.0, .velocity = 0.0 };
+    }
+    return p;
+}
+
+export void AnimPool::BeginFrame(&self)
+{
+    self.activeCount = 0;
+}
+
+export bool AnimPool::IsAnimating(&self)
+{
+    return self.activeCount > 0;
+}
+
+/// Smooth cubic ease-out curve (t in 0..1).
+export f32 EaseOutCubic(f32 t)
+{
+    f32 u = 1.0 - types::ClampF32(t, 0.0, 1.0);
+    return 1.0 - ((u * u) * u);
+}
+
+/// Smooth cubic ease-in-out curve (t in 0..1).
+export f32 EaseInOutCubic(f32 t)
+{
+    f32 x = types::ClampF32(t, 0.0, 1.0);
+    if (x < 0.5) return ((4.0 * x) * x) * x;
+    f32 u = (-2.0 * x) + 2.0;
+    return 1.0 - (((u * u) * u) * 0.5);
+}
+
+/// Linearly interpolates between two packed 0xAARRGGBB colors.
+@overflow(wrap)
+export u32 LerpColor(u32 a, u32 b, f32 t)
+{
+    f32 f = types::ClampF32(t, 0.0, 1.0);
+    u32 ti = (u32)((f * 255.0) + 0.5);
+    u32 inv = 255 - ti;
+    u32 ar = (a >> 16) & 255;
+    u32 ag = (a >> 8) & 255;
+    u32 ab = a & 255;
+    u32 aa = (a >> 24) & 255;
+    u32 br = (b >> 16) & 255;
+    u32 bg = (b >> 8) & 255;
+    u32 bb = b & 255;
+    u32 ba = (b >> 24) & 255;
+    u32 rr = (((ar * inv) + (br * ti)) + 128) >> 8;
+    u32 rg = (((ag * inv) + (bg * ti)) + 128) >> 8;
+    u32 rb = (((ab * inv) + (bb * ti)) + 128) >> 8;
+    u32 ra = (((aa * inv) + (ba * ti)) + 128) >> 8;
+    return ((rb | (rg << 8)) | (rr << 16)) | (ra << 24);
+}
+
+@overflow(wrap)
+u64 FindOrInsertSlot(AnimPool& p, u64 id, f32 initVal)
+{
+    u64 key = id;
+    if (key == 0)
+    {
+        key = 1;
+    }
+    u64 idx = key & (kAnimSlots - 1);
+    for (_step in 0..<kAnimSlots)
+    {
+        if (p.slots[idx].id == key) return idx;
+        if (p.slots[idx].id == 0)
+        {
+            p.slots[idx] = AnimSlot{ .id = key, .value = initVal, .velocity = 0.0 };
+            return idx;
+        }
+        idx = (idx + 1) & (kAnimSlots - 1);
+    }
+    return 0;
+}
+
+/// Frame-rate-independent exponential smoothing toward `target` (marks pool active while moving).
+@overflow(wrap)
+export f32 AnimPool::Approach(&self, u64 id, f32 target, f32 speed, f32 dt)
+{
+    u64 idx = FindOrInsertSlot(&self, id, target);
+    f32 cur = self.slots[idx].value;
+    f32 diff = target - cur;
+    if (diff < 0.002 && diff > -0.002)
+    {
+        self.slots[idx].value = target;
+        return target;
+    }
+    f32 step = types::ClampF32(speed * dt, 0.01, 1.0);
+    f32 next = cur + (diff * step);
+    self.slots[idx].value = next;
+    self.activeCount = self.activeCount + 1;
+    return next;
+}
+
+/// Critically damped spring animation toward `target` (snappy, zero overshoot).
+@overflow(wrap)
+export f32 AnimPool::Spring(&self, u64 id, f32 target, f32 stiffness, f32 dt)
+{
+    u64 idx = FindOrInsertSlot(&self, id, target);
+    f32 x = self.slots[idx].value;
+    f32 v = self.slots[idx].velocity;
+    f32 diff = target - x;
+    bool settledPos = (diff < 0.002) && (diff > -0.002);
+    bool settledVel = (v < 0.01) && (v > -0.01);
+    if (settledPos && settledVel)
+    {
+        self.slots[idx].value = target;
+        self.slots[idx].velocity = 0.0;
+        return target;
+    }
+    f32 cdt = types::ClampF32(dt, 0.001, 0.033);
+    f32 damping = 2.0 * stiffness;
+    f32 accel = ((diff * stiffness) * stiffness) - (v * damping);
+    v = v + (accel * cdt);
+    x = x + (v * cdt);
+    self.slots[idx].value = x;
+    self.slots[idx].velocity = v;
+    self.activeCount = self.activeCount + 1;
+    return x;
+}
+
+test "AnimPool Approach, Spring, EaseOutCubic, and LerpColor"
+{
+    AnimPool pool = NewAnimPool();
+    pool.BeginFrame();
+    f32 v0 = pool.Approach(42, 0.0, 14.0, 0.016);
+    expect (v0 == 0.0 && !pool.IsAnimating());
+    pool.BeginFrame();
+    f32 v1 = pool.Approach(42, 1.0, 14.0, 0.016);
+    expect (v1 > 0.1 && v1 < 0.5 && pool.IsAnimating());
+    f32 s1 = pool.Spring(99, 0.0, 18.0, 0.016);
+    expect (s1 == 0.0);
+    f32 s2 = pool.Spring(99, 1.0, 18.0, 0.016);
+    expect (s2 > 0.0 && s2 < 1.0);
+    u32 mid = LerpColor(types::Rgb(0, 0, 0), types::Rgb(200, 100, 50), 0.5);
+    expect (types::ColorR(mid) >= 99 && types::ColorR(mid) <= 101);
+    expect (EaseOutCubic(0.5) > 0.8 && EaseInOutCubic(0.5) == 0.5);
+}

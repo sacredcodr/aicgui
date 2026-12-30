@@ -1,6 +1,7 @@
 module aicgui::win32_gdi needs(Ffi);
 
 import std::math;
+import std::time;
 import std::win::user32;
 import std::win::gdi32;
 import std::win::dwmapi;
@@ -39,6 +40,8 @@ extern "gdi32.dll" i32 ExtTextOutW(u8* hdc, i32 x, i32 y, u32 opts, u8* rect, u1
 extern "gdi32.dll" i32 GetTextExtentPoint32W(u8* hdc, u16* strPtr, i32 count, u8* outSize);
 
 extern "gdi32.dll" i32 BitBlt(u8* dst, i32 x, i32 y, i32 w, i32 h, u8* src, i32 sx, i32 sy, u32 rop);
+
+extern "dwmapi.dll" i32 DwmFlush();
 
 const u32 kCpUtf8 = 65001;
 
@@ -145,6 +148,8 @@ global i64 g_char3 = 0;
 global i64 g_trackingLeave = 0;
 
 global i64 g_inPaint = 0;
+
+global i64 g_lastTick = 0;
 
 global u8* g_paintCb;
 
@@ -1072,6 +1077,39 @@ export void SnapshotInput(u8* hwnd, InputState& state, f32 dt) needs(Ffi)
     state.char3 = (u32)atomic::Load(&g_char3);
     atomic::Store(&g_charCount, 0);
     state.dt = dt;
+}
+
+/// Event-driven + VSync-paced Win32 pump: DwmFlush while animating, 0% CPU WaitMessage at rest.
+export bool PumpInputAnimated(u8* hwnd, InputState& state, bool keepAnimating) needs(Ffi)
+{
+    if (!DrainMessages()) return false;
+    if (keepAnimating && atomic::Load(&g_dirty) == 0 && atomic::Load(&g_shouldQuit) == 0)
+    {
+        i32 _dw = DwmFlush();
+        if (!DrainMessages()) return false;
+        atomic::Store(&g_dirty, 1);
+    }
+    while (atomic::Load(&g_dirty) == 0 && atomic::Load(&g_shouldQuit) == 0)
+    {
+        i32 _w = WaitMessage();
+        if (!DrainMessages()) return false;
+    }
+    if (atomic::Load(&g_shouldQuit) != 0) return false;
+    atomic::Store(&g_dirty, 0);
+    i64 now = time::PerfCounter();
+    i64 prev = atomic::Load(&g_lastTick);
+    atomic::Store(&g_lastTick, now);
+    f32 dt = 0.016;
+    if (prev != 0)
+    {
+        i64 freq = time::PerfFrequency();
+        if (freq > 0)
+        {
+            dt = types::ClampF32((f32)(now - prev) / (f32)freq, 0.001, 0.05);
+        }
+    }
+    SnapshotInput(hwnd, &state, dt);
+    return true;
 }
 
 /// Event-driven Win32 pump: 0% idle CPU via WaitMessage, instant wakeup on input/paint.
