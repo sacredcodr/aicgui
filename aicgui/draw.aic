@@ -21,6 +21,12 @@ export const u8 kDrawClipPush = 8;
 
 export const u8 kDrawClipPop = 9;
 
+export const u8 kDrawBlurRect = 10;
+
+export const u8 kDrawShadowRect = 11;
+
+export const u8 kDrawGradientRect = 12;
+
 export const u8 kAlignLeft = 0;
 
 export const u8 kAlignCenter = 1;
@@ -40,6 +46,7 @@ export struct DrawCmd
     f32 radius;
     f32 thickness;
     u32 color;
+    u32 color2;
     u32 textOffset;
     u32 textLen;
 };
@@ -180,37 +187,55 @@ bool InternText(DrawList* dl, str text, u32& outOffset) needs(Ffi)
 
 export void AddFillRect(DrawList* dl, RectF r, u32 color) needs(Ffi)
 {
-    DrawCmd c = { .kind = kDrawFillRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = 0.0, .color = color, .textOffset = 0, .textLen = 0 };
+    DrawCmd c = { .kind = kDrawFillRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = 0.0, .color = color, .color2 = color, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
 }
 
 export void AddStrokeRect(DrawList* dl, RectF r, u32 color, f32 thickness) needs(Ffi)
 {
-    DrawCmd c = { .kind = kDrawStrokeRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = thickness, .color = color, .textOffset = 0, .textLen = 0 };
+    DrawCmd c = { .kind = kDrawStrokeRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = thickness, .color = color, .color2 = color, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
 }
 
 export void AddFillRoundedRect(DrawList* dl, RectF r, f32 radius, u32 color) needs(Ffi)
 {
-    DrawCmd c = { .kind = kDrawFillRoundedRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = 0.0, .color = color, .textOffset = 0, .textLen = 0 };
+    DrawCmd c = { .kind = kDrawFillRoundedRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = 0.0, .color = color, .color2 = color, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
 }
 
 export void AddStrokeRoundedRect(DrawList* dl, RectF r, f32 radius, u32 color, f32 thickness) needs(Ffi)
 {
-    DrawCmd c = { .kind = kDrawStrokeRoundedRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = thickness, .color = color, .textOffset = 0, .textLen = 0 };
+    DrawCmd c = { .kind = kDrawStrokeRoundedRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = thickness, .color = color, .color2 = color, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
 }
 
 export void AddLine(DrawList* dl, f32 x0, f32 y0, f32 x1, f32 y1, u32 color, f32 thickness) needs(Ffi)
 {
-    DrawCmd c = { .kind = kDrawLine, .align = 0, .flags = 0, .x = x0, .y = y0, .w = x1, .h = y1, .radius = 0.0, .thickness = thickness, .color = color, .textOffset = 0, .textLen = 0 };
+    DrawCmd c = { .kind = kDrawLine, .align = 0, .flags = 0, .x = x0, .y = y0, .w = x1, .h = y1, .radius = 0.0, .thickness = thickness, .color = color, .color2 = color, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
 }
 
 export void AddFillCircle(DrawList* dl, f32 cx, f32 cy, f32 radius, u32 color) needs(Ffi)
 {
-    DrawCmd c = { .kind = kDrawFillCircle, .align = 0, .flags = 0, .x = cx, .y = cy, .w = 0.0, .h = 0.0, .radius = radius, .thickness = 0.0, .color = color, .textOffset = 0, .textLen = 0 };
+    DrawCmd c = { .kind = kDrawFillCircle, .align = 0, .flags = 0, .x = cx, .y = cy, .w = 0.0, .h = 0.0, .radius = radius, .thickness = 0.0, .color = color, .color2 = color, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void AddBlurRect(DrawList* dl, RectF r, f32 radius, f32 strength, u32 tintColor) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawBlurRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = strength, .color = tintColor, .color2 = tintColor, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void AddShadowRect(DrawList* dl, RectF r, f32 radius, f32 spread, u32 color) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawShadowRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = spread, .color = color, .color2 = color, .textOffset = 0, .textLen = 0 };
+    bool _ok = PushCmd(dl, c);
+}
+
+export void AddGradientRect(DrawList* dl, RectF r, f32 radius, u32 topColor, u32 bottomColor) needs(Ffi)
+{
+    DrawCmd c = { .kind = kDrawGradientRect, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = radius, .thickness = 0.0, .color = topColor, .color2 = bottomColor, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
 }
 
@@ -223,19 +248,19 @@ export void AddText(DrawList* dl, RectF bounds, str text, u32 color, u8 align, b
     {
         flags = 1;
     }
-    DrawCmd c = { .kind = kDrawText, .align = align, .flags = flags, .x = bounds.x, .y = bounds.y, .w = bounds.w, .h = bounds.h, .radius = 0.0, .thickness = 0.0, .color = color, .textOffset = offset, .textLen = (u32)text.len };
+    DrawCmd c = { .kind = kDrawText, .align = align, .flags = flags, .x = bounds.x, .y = bounds.y, .w = bounds.w, .h = bounds.h, .radius = 0.0, .thickness = 0.0, .color = color, .color2 = color, .textOffset = offset, .textLen = (u32)text.len };
     bool _ok = PushCmd(dl, c);
 }
 
 export void PushClipRect(DrawList* dl, RectF r) needs(Ffi)
 {
-    DrawCmd c = { .kind = kDrawClipPush, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = 0.0, .color = 0, .textOffset = 0, .textLen = 0 };
+    DrawCmd c = { .kind = kDrawClipPush, .align = 0, .flags = 0, .x = r.x, .y = r.y, .w = r.w, .h = r.h, .radius = 0.0, .thickness = 0.0, .color = 0, .color2 = 0, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
 }
 
 export void PopClipRect(DrawList* dl) needs(Ffi)
 {
-    DrawCmd c = { .kind = kDrawClipPop, .align = 0, .flags = 0, .x = 0.0, .y = 0.0, .w = 0.0, .h = 0.0, .radius = 0.0, .thickness = 0.0, .color = 0, .textOffset = 0, .textLen = 0 };
+    DrawCmd c = { .kind = kDrawClipPop, .align = 0, .flags = 0, .x = 0.0, .y = 0.0, .w = 0.0, .h = 0.0, .radius = 0.0, .thickness = 0.0, .color = 0, .color2 = 0, .textOffset = 0, .textLen = 0 };
     bool _ok = PushCmd(dl, c);
 }
 

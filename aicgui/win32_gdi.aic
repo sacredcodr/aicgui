@@ -761,7 +761,7 @@ void ExecuteCmd(Surface& s, DrawList* dl, DrawCmd cmd, RectF clip) needs(Ffi)
         DrawStrokeRoundedRectPx(&s, r, 0.0, types::MaxF32(1.0, cmd.thickness), clip, cmd.color);
         return;
     }
-    if (cmd.kind == draw::kDrawFillRoundedRect)
+    if (cmd.kind == draw::kDrawFillRoundedRect || cmd.kind == draw::kDrawBlurRect || cmd.kind == draw::kDrawGradientRect)
     {
         DrawFillRoundedRectPx(&s, r, cmd.radius, clip, cmd.color);
         return;

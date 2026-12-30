@@ -591,6 +591,61 @@ export bool TabPill(GuiContext& c, str label, bool active, f32 width) needs(Ffi)
     return clicked;
 }
 
+/// Crisp 2-column table header with hairline divider.
+export void TableHeader2(GuiContext& c, str col0, str col1) needs(Ffi)
+{
+    RectF r = c.NextItemRect(0.0, 24.0);
+    f32 half = r.w * 0.55;
+    draw::AddText(c.draw, types::MakeRect(r.x + 6.0, r.y, half - 8.0, r.h), col0, c.style.textMuted, draw::kAlignLeft, true);
+    draw::AddText(c.draw, types::MakeRect(r.x + half, r.y, (r.w - half) - 6.0, r.h), col1, c.style.textMuted, draw::kAlignRight, true);
+    draw::AddLine(c.draw, r.x, r.Bottom(), r.Right(), r.Bottom(), c.style.borderHairline, 1.0);
+}
+
+/// Compact table row with subtle hover highlight and hairline divider.
+export void TableRow2(GuiContext& c, str col0, str col1) needs(Ffi)
+{
+    RectF r = c.NextItemRect(0.0, 28.0);
+    if (c.IsHovered(r))
+    {
+        draw::AddFillRoundedRect(c.draw, r, 4.0, c.style.bgControl);
+    }
+    f32 half = r.w * 0.55;
+    draw::AddText(c.draw, types::MakeRect(r.x + 6.0, r.y, half - 8.0, r.h), col0, c.style.textPrimary, draw::kAlignLeft, false);
+    draw::AddText(c.draw, types::MakeRect(r.x + half, r.y, (r.w - half) - 6.0, r.h), col1, c.style.textMuted, draw::kAlignRight, false);
+    draw::AddLine(c.draw, r.x, r.Bottom(), r.Right(), r.Bottom(), types::WithAlpha(c.style.borderHairline, 10), 1.0);
+}
+
+/// Real-time bar sparkline plot for frame times, telemetry, or audio levels.
+export void PlotBars(GuiContext& c, str label, f32[] samples, f32 maxVal, f32 height) needs(Ffi)
+{
+    if (label.len > 0)
+    {
+        LabelMuted(&c, label);
+    }
+    RectF r = c.NextItemRect(0.0, height);
+    draw::AddFillRoundedRect(c.draw, r, c.style.controlRadius, c.style.bgControl);
+    draw::AddStrokeRoundedRect(c.draw, r, c.style.controlRadius, c.style.borderHairline, 1.0);
+    if (samples.len == 0 || maxVal <= 0.0001) return;
+    f32 pad = 4.0;
+    f32 innerW = r.w - (pad * 2.0);
+    f32 innerH = r.h - (pad * 2.0);
+    f32 step = innerW / (f32)samples.len;
+    f32 barW = types::MaxF32(2.0, step - 2.0);
+    draw::PushClipRect(c.draw, r);
+    for (i in 0..<samples.len)
+    {
+        f32 frac = types::ClampF32(samples[i] / maxVal, 0.0, 1.0);
+        f32 bh = innerH * frac;
+        if (bh > 0.5)
+        {
+            f32 bx = (r.x + pad) + ((f32)i * step);
+            f32 by = (r.Bottom() - pad) - bh;
+            draw::AddFillRoundedRect(c.draw, types::MakeRect(bx, by, barW, bh), 2.0, c.style.accent);
+        }
+    }
+    draw::PopClipRect(c.draw);
+}
+
 test "Toggle flips value on mouse press + release"
 {
     GuiContext c = ctx::NewContext();

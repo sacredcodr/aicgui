@@ -81,6 +81,9 @@ export struct GuiContext
     u64 hotId;
     u64 activeId;
     u64 focusId;
+    u64 openPopupId;
+    f32 dragOffX;
+    f32 dragOffY;
     u64 idSeed;
     u64 frameCount;
     u8[128] tooltipBuf;
@@ -151,6 +154,9 @@ export GuiContext NewContext() needs(Ffi)
     c.hotId = 0;
     c.activeId = 0;
     c.focusId = 0;
+    c.openPopupId = 0;
+    c.dragOffX = 0.0;
+    c.dragOffY = 0.0;
     c.idSeed = 0;
     c.frameCount = 0;
     c.tooltipLen = 0;
@@ -322,6 +328,62 @@ export bool GuiContext::BeginScrollPanel(&self, str title, RectF bounds, f32& sc
 export f32 GuiContext::PanelContentHeight(&self)
 {
     return types::MaxF32(0.0, (self.layout.colMaxY + self.layout.scrollOffset) - self.layout.contentStartY);
+}
+
+/// Starts a floating draggable window with frosted-glass blur support.
+export bool GuiContext::BeginWindow(&self, str title, f32& posX, f32& posY, f32 w, f32 h, bool frosted) needs(Ffi)
+{
+    u64 dragId = self.NextId(title);
+    RectF titleBar = types::MakeRect(posX, posY, w, 36.0);
+    if (self.openPopupId == 0 && types::RectContainsXY(titleBar, self.input.mouseX, self.input.mouseY))
+    {
+        self.hotId = dragId;
+        if (self.LeftPressed())
+        {
+            self.activeId = dragId;
+            self.dragOffX = self.input.mouseX - posX;
+            self.dragOffY = self.input.mouseY - posY;
+        }
+    }
+    if (self.activeId == dragId && self.LeftDown())
+    {
+        posX = types::ClampF32(self.input.mouseX - self.dragOffX, 0.0, types::MaxF32(0.0, self.input.viewportW - w));
+        posY = types::ClampF32(self.input.mouseY - self.dragOffY, 0.0, types::MaxF32(0.0, self.input.viewportH - 36.0));
+    }
+    RectF bounds = types::MakeRect(posX, posY, w, h);
+    if (frosted)
+    {
+        draw::AddBlurRect(self.draw, bounds, self.style.panelRadius, 8.0, types::WithAlpha(self.style.bgPanel, 215));
+    }
+    return self.BeginPanel(title, bounds);
+}
+
+/// Opens a popup identified by `id` (closes automatically on Escape or outside click).
+export void GuiContext::OpenPopup(&self, u64 id)
+{
+    self.openPopupId = id;
+}
+
+export void GuiContext::ClosePopup(&self)
+{
+    self.openPopupId = 0;
+}
+
+/// Begins a clean single-edge floating popup panel if `id` is open.
+export bool GuiContext::BeginPopup(&self, u64 id, RectF bounds) needs(Ffi)
+{
+    if (self.openPopupId != id) return false;
+    if (self.KeyPressed(kKeyEscape))
+    {
+        self.openPopupId = 0;
+        return false;
+    }
+    if (self.LeftPressed() && !types::RectContainsXY(bounds, self.input.mouseX, self.input.mouseY))
+    {
+        self.openPopupId = 0;
+        return false;
+    }
+    return self.BeginPanel("", bounds);
 }
 
 export void GuiContext::EndPanel(&self) needs(Ffi)

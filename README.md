@@ -27,7 +27,9 @@ Inspired by [Dear ImGui](https://github.com/ocornut/imgui), rebuilt from first p
 | `aicgui/ctx.aic` | `GuiContext`, `InputState` (mouse/wheel/keyboard), `LayoutState`, scroll panels, columns, tooltips |
 | `aicgui/widgets.aic` | Immediate-mode widget suite (`Toggle`, `SliderF32`/`I32`, `InputText`, `CycleSelector`, `CollapsingHeader`, `ColorRow`, `KeyValueRow`, `Button`, `TabPill`, `Selectable`, `ProgressBar`) |
 | `aicgui/win32_gdi.aic` | Event-driven Win32 backend, live modal resize callback, `TrackMouseEvent`, 64-bit span AA rasterizer, ClearType `Segoe UI` text |
+| `aicgui/d3d11_gpu.aic` | DirectX 11 GPU backend: 1-draw-call instanced HLSL SDF UI shader + Dual-Kawase frosted-blur HLSL shader, attaches to any `ID3D11Device` |
 | `examples/demo.aic` | 4-page interactive native Win64 showcase (General, Display, Input & Scroll, Metrics) |
+| `examples/menu_dll.aic` | Zero-CRT Win64 DX11 overlay/menu `.dll` (`AicGui_Init`, `AicGui_SetMouse`, `AicGui_Render`, `AicGui_Shutdown`) |
 
 ## Quick Start
 
@@ -45,4 +47,10 @@ Get-ChildItem -Recurse aicgui,examples -Filter *.aic | ForEach-Object {
 ```powershell
 aic build examples/demo.aic -o build/aicgui_demo.exe --subsystem=windows --opt=2
 .\build\aicgui_demo.exe
+```
+
+### Build the zero-CRT Win64 DX11 menu `.dll`
+
+```powershell
+aic build examples/menu_dll.aic -o build/aicgui_menu.dll --dll --opt=2
 ```

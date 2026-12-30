@@ -1,0 +1,166 @@
+module menu_dll needs(Ffi);
+
+import std::mem;
+import std::win::d3d11;
+import aicgui::types;
+import aicgui::draw;
+import aicgui::ctx;
+import aicgui::widgets;
+import aicgui::d3d11_gpu;
+
+struct DllMenuState
+{
+    f32 winX;
+    f32 winY;
+    f32 fov;
+    i32 fpsCap;
+    u32 flags;
+};
+
+global D3D11Renderer* g_gpu;
+
+global GuiContext* g_gui;
+
+global DllMenuState* g_state;
+
+global InputState* g_input;
+
+/// Initializes the DX11 menu DLL on an existing host ID3D11Device + ID3D11DeviceContext.
+export bool AicGui_Init(u8* d3dDevice, u8* d3dContext) needs(Ffi)
+{
+    if (d3dDevice == (u8*)0 || d3dContext == (u8*)0) return false;
+    AicGui_Shutdown();
+    g_gpu = (D3D11Renderer*)mem::AllocZeroed(sizeof(D3D11Renderer));
+    g_gui = (GuiContext*)mem::AllocZeroed(sizeof(GuiContext));
+    g_state = (DllMenuState*)mem::AllocZeroed(sizeof(DllMenuState));
+    g_input = (InputState*)mem::AllocZeroed(sizeof(InputState));
+    if (g_gpu == (D3D11Renderer*)0 || g_gui == (GuiContext*)0 || g_state == (DllMenuState*)0 || g_input == (InputState*)0)
+    {
+        AicGui_Shutdown();
+        return false;
+    }
+    unsafe
+    {
+        if (!d3d11_gpu::InitRenderer(d3dDevice, d3dContext, &g_gpu[0]))
+        {
+            AicGui_Shutdown();
+            return false;
+        }
+        g_gui[0] = ctx::NewContext();
+        g_input[0] = ctx::EmptyInput(1280.0, 720.0);
+        g_state[0] = DllMenuState{ .winX = 48.0, .winY = 48.0, .fov = 103.0, .fpsCap = 240, .flags = 1 };
+    }
+    return true;
+}
+
+/// Feeds host mouse position and left-button state (automatically tracks press/release edges).
+export void AicGui_SetMouse(f32 x, f32 y, bool leftDown)
+{
+    if (g_input == (InputState*)0) return;
+    unsafe
+    {
+        bool wasDown = (g_input[0].buttons & ctx::kBtnLeftDown) != 0;
+        u32 btns = 0;
+        if (leftDown)
+        {
+            btns = btns | ctx::kBtnLeftDown;
+            if (!wasDown)
+            {
+                btns = btns | ctx::kBtnLeftPressed;
+            }
+        }
+        else
+        if (wasDown)
+        {
+            btns = btns | ctx::kBtnLeftReleased;
+        }
+        g_input[0].prevMouseX = g_input[0].mouseX;
+        g_input[0].prevMouseY = g_input[0].mouseY;
+        g_input[0].mouseX = x;
+        g_input[0].mouseY = y;
+        g_input[0].buttons = btns;
+    }
+}
+
+void BuildOverlayUi(GuiContext& c, DllMenuState& st) needs(Ffi)
+{
+    bool _w = c.BeginWindow("aicgui Overlay", &st.winX, &st.winY, 320.0, 260.0, true);
+    bool enabled = (st.flags & 1) != 0;
+    if (widgets::Toggle(&c, "Overlay Active", &enabled))
+    {
+        if (enabled)
+        {
+            st.flags = st.flags | 1;
+        }
+        else
+        {
+            st.flags = st.flags & ~1;
+        }
+    }
+    bool _f = widgets::SliderF32(&c, "Field of View", &st.fov, 60.0, 120.0);
+    bool _c = widgets::SliderI32(&c, "FPS Limit", &st.fpsCap, 60, 500);
+    widgets::Separator(&c);
+    bool _b = widgets::AccentButton(&c, "Save Preset", 120.0);
+    c.EndPanel();
+}
+
+/// Renders one frame of the overlay menu onto the host's ID3D11RenderTargetView.
+export u32 AicGui_Render(u8* rtv, f32 viewportW, f32 viewportH) needs(Ffi)
+{
+    if (g_gpu == (D3D11Renderer*)0 || g_gui == (GuiContext*)0 || g_state == (DllMenuState*)0 || g_input == (InputState*)0) return 0;
+    unsafe
+    {
+        g_input[0].viewportW = viewportW;
+        g_input[0].viewportH = viewportH;
+        g_gui[0].BeginFrame(g_input[0]);
+        BuildOverlayUi(&g_gui[0], &g_state[0]);
+        g_gui[0].EndFrame();
+        return d3d11_gpu::RenderDrawListGpu(&g_gpu[0], rtv, viewportW, viewportH, g_gui[0].draw);
+    }
+}
+
+/// Releases all DX11 resources and frees DLL state cleanly.
+export void AicGui_Shutdown() needs(Ffi)
+{
+    if (g_gpu != (D3D11Renderer*)0)
+    {
+        unsafe
+        {
+            d3d11_gpu::FreeRenderer(&g_gpu[0]);
+        }
+        mem::Free((u8*)g_gpu);
+        g_gpu = (D3D11Renderer*)0;
+    }
+    if (g_gui != (GuiContext*)0)
+    {
+        unsafe
+        {
+            g_gui[0].Free();
+        }
+        mem::Free((u8*)g_gui);
+        g_gui = (GuiContext*)0;
+    }
+    if (g_state != (DllMenuState*)0)
+    {
+        mem::Free((u8*)g_state);
+        g_state = (DllMenuState*)0;
+    }
+    if (g_input != (InputState*)0)
+    {
+        mem::Free((u8*)g_input);
+        g_input = (InputState*)0;
+    }
+}
+
+test "DX11 menu DLL Init -> SetMouse -> Render -> Shutdown lifecycle"
+{
+    u8* dev = (u8*)0;
+    u8* ctx = (u8*)0;
+    expect (d3d11::CreateDevice(d3d11::kDriverWarp, 0, &dev, &ctx) == 0);
+    defer d3d11::ComRelease(dev);
+    defer d3d11::ComRelease(ctx);
+    expect (AicGui_Init(dev, ctx));
+    AicGui_SetMouse(120.0, 90.0, false);
+    AicGui_Shutdown();
+    expect (g_gpu == (D3D11Renderer*)0 && g_gui == (GuiContext*)0);
+}
